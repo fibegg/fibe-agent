@@ -148,7 +148,11 @@ describe('MessageList', () => {
     expect(screen.queryByText('Activity')).toBeNull();
   });
 
-  it('renders assistant message bubble with card styling', () => {
+  it.each([
+    { isStreaming: false, streamingText: '' },
+    { isStreaming: true, streamingText: 'Streaming reply' },
+    { isStreaming: true, streamingText: '' },
+  ])('keeps assistant rows flat with %j', ({ isStreaming, streamingText }) => {
     const messages: ChatMessage[] = [
       {
         role: 'assistant',
@@ -157,11 +161,14 @@ describe('MessageList', () => {
       },
     ];
     const { container } = render(
-      <MessageList messages={messages} streamingText="" isStreaming={false} />,
+      <MessageList
+        messages={messages}
+        streamingText={streamingText}
+        isStreaming={isStreaming}
+      />,
     );
-    const bubble = container.querySelector('[class*="bg-card"]');
-    expect(bubble).toBeTruthy();
-    expect(bubble?.textContent).toContain('Reply');
+    expect(screen.getByText('Reply')).toBeTruthy();
+    expect(container.querySelector('.bg-card, .lucide-bot')).toBeNull();
   });
 
   it('renders multiple messages in order', () => {
@@ -258,7 +265,7 @@ describe('MessageList', () => {
     expect(screen.getByText('gemini-2.5')).toBeTruthy();
   });
 
-  it('renders custom avatar URLs when present in context', async () => {
+  it('keeps the custom user avatar on larger screens and omits the assistant avatar', async () => {
     const { useAvatarConfig } = await import('../avatar-config-context');
     vi.mocked(useAvatarConfig).mockReturnValue({
       userAvatarUrl: 'https://example.com/user.png',
@@ -277,8 +284,8 @@ describe('MessageList', () => {
     const botImg = container.querySelector(
       'img[src="https://example.com/bot.png"]',
     );
-    expect(userImg).toBeTruthy();
-    expect(botImg).toBeTruthy();
+    expect(userImg?.closest('.hidden.sm\\:block')).toBeTruthy();
+    expect(botImg).toBeNull();
 
     vi.mocked(useAvatarConfig).mockReturnValue({
       userAvatarUrl: undefined,

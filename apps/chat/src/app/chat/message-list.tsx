@@ -19,7 +19,6 @@ import {
   CornerDownRight,
   RefreshCcw,
   RotateCw,
-  Bot,
   User,
   Play,
   Square,
@@ -38,12 +37,9 @@ import { API_PATH_UPLOADS_BY_FILENAME } from '@shared/api-paths';
 import { FileIcon } from '../file-icon';
 import { formatCompactInteger } from '../agent-thinking-utils';
 import { parseMessageBodyParts, pathDisplayName } from './mention-utils';
-import { ThinkingAvatar, ThinkingState } from './thinking-state';
+import { ThinkingState } from './thinking-state';
 import {
-  AVATAR_ASSISTANT,
   AVATAR_USER,
-  BUBBLE_ASSISTANT,
-  BUBBLE_TYPING,
   BUBBLE_USER,
   PROSE_MESSAGE,
 } from '../ui-classes';
@@ -454,7 +450,7 @@ const FULL_WIDTH = 'max-w-full';
  * Fraction of the scroll-container width used as the bubble width for
  * estimating text-wrap line count via Pretext.js.
  */
-const BUBBLE_WIDTH_FRACTION = 0.8;
+const USER_BUBBLE_WIDTH_FRACTION = 0.8;
 /**
  * Minimum character growth before the streaming bubble height is recalculated.
  * Avoids a full layout() pass on every 16 ms animation frame during streaming.
@@ -493,20 +489,21 @@ const MessageRow = memo(
     isFocused?: boolean;
   }) {
     const { locale, t } = useI18n();
-    const { userAvatarUrl, assistantAvatarUrl } = useAvatarConfig();
+    const { userAvatarUrl } = useAvatarConfig();
+    const isUser = msg.role === 'user';
 
     // Compute tight bubble width for plain short user messages.
     // Skip when: role is assistant, message has images, message has code blocks,
     // or we have no container measurement yet.
     const tightMaxWidth =
-      msg.role === 'user' &&
+      isUser &&
       !msg.imageUrls?.length &&
       !msg.attachmentFilenames?.length &&
       !msg.body.includes('```') &&
       containerWidthPx
         ? computeTightBubbleWidth(
             msg.body,
-            containerWidthPx * BUBBLE_WIDTH_FRACTION,
+            containerWidthPx * USER_BUBBLE_WIDTH_FRACTION,
           )
         : undefined;
 
@@ -516,11 +513,11 @@ const MessageRow = memo(
         data-message-id={msg.id}
         data-message-created-at={msg.created_at}
         data-conversation-id={conversationId}
-        className={`scroll-mt-24 flex gap-2 sm:gap-3 md:gap-4 rounded-2xl transition-[background-color,box-shadow] duration-300 ${msg.role === 'user' ? 'flex-row-reverse' : ''} ${isFocused ? 'bg-muted ring-2 ring-ring' : ''}`}
+        className={`scroll-mt-24 flex rounded-2xl transition-[background-color,box-shadow] duration-300 ${isUser ? 'flex-row-reverse sm:gap-3 md:gap-4' : ''} ${isFocused ? 'bg-muted ring-2 ring-ring' : ''}`}
       >
-        <div className="flex-shrink-0">
-          {msg.role === 'user' ? (
-            userAvatarUrl ? (
+        {isUser && (
+          <div className="hidden shrink-0 sm:block">
+            {userAvatarUrl ? (
               <div className={`${AVATAR_USER} overflow-hidden`}>
                 <img
                   src={userAvatarUrl}
@@ -532,37 +529,21 @@ const MessageRow = memo(
               <div className={AVATAR_USER}>
                 <User className="size-3.5 sm:size-4" />
               </div>
-            )
-          ) : assistantAvatarUrl ? (
-            <div className={`${AVATAR_ASSISTANT} overflow-hidden`}>
-              <img
-                src={assistantAvatarUrl}
-                alt=""
-                className="size-full object-cover"
-              />
-            </div>
-          ) : (
-            <div className={AVATAR_ASSISTANT}>
-              <Bot className="size-3.5 sm:size-4" />
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
         <div
-          className={`flex-1 min-w-0 ${msg.role === 'user' ? 'flex justify-end' : ''}`}
+          className={`flex-1 min-w-0 ${isUser ? 'flex justify-end' : ''}`}
         >
           <div
-            className={`${maxWidthClass} min-w-0 px-3 sm:px-4 py-2 sm:py-3 rounded-2xl ${
-              msg.role === 'user'
-                ? `rounded-tr-sm ${BUBBLE_USER}`
-                : BUBBLE_ASSISTANT
-            }`}
+            className={`min-w-0 ${isUser ? `${maxWidthClass} ${BUBBLE_USER}` : ''}`}
             style={
               tightMaxWidth !== undefined
                 ? { maxWidth: tightMaxWidth }
                 : undefined
             }
           >
-            {msg.role === 'user' ? (
+            {isUser ? (
               <>
                 {msg.imageUrls?.length ? (
                   <div className="flex flex-col gap-2">
@@ -802,8 +783,11 @@ export const MessageList = forwardRef<
     estimateSize: (index) => {
       const item = messages[index];
       if (isResetSeparator(item)) return 48;
-      const bubbleWidth = containerWidthPx * BUBBLE_WIDTH_FRACTION;
-      return estimateMessageHeight(item.body, bubbleWidth, {
+      const messageWidth =
+        item.role === 'user'
+          ? containerWidthPx * USER_BUBBLE_WIDTH_FRACTION
+          : containerWidthPx;
+      return estimateMessageHeight(item.body, messageWidth, {
         hasCode: item.body.includes('```'),
       });
     },
@@ -978,10 +962,7 @@ export const MessageList = forwardRef<
               data-index={virtualRow.index}
               ref={virtualizer.measureElement}
               className="absolute left-0 w-full"
-              style={{
-                top: virtualRow.start,
-                minHeight: virtualRow.size,
-              }}
+              style={{ top: virtualRow.start }}
             >
               <MessageRow
                 msg={item}
@@ -1052,8 +1033,7 @@ export const MessageList = forwardRef<
       return streamingHeightCacheRef.current;
     }
     streamingHeightLenRef.current = len;
-    const bubbleWidth = containerWidthPx * BUBBLE_WIDTH_FRACTION;
-    const h = estimateStreamingHeight(streamingText, bubbleWidth);
+    const h = estimateStreamingHeight(streamingText, containerWidthPx);
     streamingHeightCacheRef.current = h;
     return h;
   }, [isStreaming, streamingText, containerWidthPx]);
@@ -1063,39 +1043,30 @@ export const MessageList = forwardRef<
       {listContent}
       {isStreaming && (
         <div
-          className={`flex gap-2 sm:gap-3 md:gap-4 ${messages.length > 0 ? 'mt-7' : ''}`}
+          className={`min-w-0 transition-[min-height] duration-100 ${messages.length > 0 ? 'mt-7' : ''}`}
+          style={
+            streamingBubbleMinHeight !== undefined
+              ? { minHeight: streamingBubbleMinHeight }
+              : undefined
+          }
         >
-          <ThinkingAvatar />
-          <div className="flex-1 min-w-0">
-            <div
-              className={`${maxWidthClass} min-w-0 px-4 py-3 transition-[min-height] duration-100 ${
-                streamingText ? BUBBLE_ASSISTANT : BUBBLE_TYPING
-              }`}
-              style={
-                streamingBubbleMinHeight !== undefined
-                  ? { minHeight: streamingBubbleMinHeight }
-                  : undefined
-              }
-            >
-              {streamingText ? (
-                <>
-                  <AssistantMarkdown
-                    body={streamingText}
-                    cacheKey="streaming-message"
-                    streaming
-                  />
-                  <div className="mt-2 flex justify-end">
-                    <CopyRawMessageButton
-                      rawText={streamingText}
-                      visualVariant="assistant"
-                    />
-                  </div>
-                </>
-              ) : (
-                <ThinkingState lastUserMessage={lastUserMessage} />
-              )}
-            </div>
-          </div>
+          {streamingText ? (
+            <>
+              <AssistantMarkdown
+                body={streamingText}
+                cacheKey="streaming-message"
+                streaming
+              />
+              <div className="mt-2 flex justify-end">
+                <CopyRawMessageButton
+                  rawText={streamingText}
+                  visualVariant="assistant"
+                />
+              </div>
+            </>
+          ) : (
+            <ThinkingState lastUserMessage={lastUserMessage} />
+          )}
         </div>
       )}
     </>

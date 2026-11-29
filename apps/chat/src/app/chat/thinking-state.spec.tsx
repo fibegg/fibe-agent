@@ -1,10 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
-import { ThinkingState, ThinkingAvatar } from './thinking-state';
-
-vi.mock('../avatar-config-context', () => ({
-  useAvatarConfig: vi.fn().mockReturnValue({ assistantAvatarUrl: null }),
-}));
+import { ThinkingState } from './thinking-state';
 
 describe('ThinkingState', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -51,32 +47,5 @@ describe('ThinkingState', () => {
     const after = screen.getByText(/\.\.\./).textContent;
     expect(typeof after).toBe('string');
     expect(before).toBeTruthy();
-  });
-});
-
-describe('ThinkingAvatar', () => {
-  afterEach(() => vi.clearAllMocks());
-
-  it('renders without error (no custom avatar)', () => {
-    const { container } = render(<ThinkingAvatar />);
-    expect(container.firstChild).toBeTruthy();
-  });
-
-  it('contains a bot icon when no avatarUrl', () => {
-    const { container } = render(<ThinkingAvatar />);
-    const svg = container.querySelector('svg');
-    expect(svg).toBeTruthy();
-  });
-
-  it('renders img when assistantAvatarUrl is set', async () => {
-    const { useAvatarConfig } = await import('../avatar-config-context');
-    vi.mocked(useAvatarConfig).mockReturnValue({
-      assistantAvatarUrl: 'https://example.com/bot.png',
-      userAvatarUrl: undefined,
-    });
-    const { container } = render(<ThinkingAvatar />);
-    const img = container.querySelector('img');
-    expect(img).toBeTruthy();
-    expect(img?.getAttribute('src')).toBe('https://example.com/bot.png');
   });
 });

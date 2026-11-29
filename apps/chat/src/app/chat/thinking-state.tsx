@@ -1,6 +1,4 @@
-import { Bot } from 'lucide-react';
 import { getThinkingLineKeys } from './thinking-copy';
-import { useAvatarConfig } from '../avatar-config-context';
 import { useT } from '../i18n';
 
 export function ThinkingState({
@@ -29,26 +27,6 @@ export function ThinkingState({
         />
       </div>
       <span className="text-sm text-muted-foreground">{line}</span>
-    </div>
-  );
-}
-
-export function ThinkingAvatar() {
-  const { assistantAvatarUrl } = useAvatarConfig();
-  if (assistantAvatarUrl) {
-    return (
-      <div className="size-8 rounded-lg flex-shrink-0 overflow-hidden bg-muted">
-        <img
-          src={assistantAvatarUrl}
-          alt=""
-          className="size-full object-cover"
-        />
-      </div>
-    );
-  }
-  return (
-    <div className="size-8 rounded-lg flex items-center justify-center bg-muted text-foreground flex-shrink-0 overflow-hidden">
-      <Bot className="size-4" />
     </div>
   );
 }
