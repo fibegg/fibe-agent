@@ -179,10 +179,6 @@ RUN --mount=type=cache,target=/root/.npm \
     NPM_CONFIG_JOBS="${NPM_CONFIG_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" && \
     npm_config_jobs="${NPM_CONFIG_JOBS}" npm rebuild node-pty --build-from-source
 
-# npm-distributed MCP helper.
-RUN --mount=type=cache,target=/root/.npm \
-    npm install -g @playwright/mcp@0.0.83
-
 # System libraries and Chrome channel required by Playwright. Install this as
 # root at build time so non-root agent sessions do not try to elevate later.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -253,6 +249,16 @@ RUN chmod +x /usr/local/bin/install-fibe.sh
 
 # vim-tiny exposes vi/vim.tiny; EDITOR=vim also needs the usual command name.
 RUN ln -s /usr/bin/vim.tiny /usr/local/bin/vim
+
+# Install the default npm MCP servers from the runtime lockfile.
+COPY --link scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /opt/fibe/default-mcp/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix /opt/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
+    for server in context7-mcp playwright-mcp; do \
+        ln -s "/opt/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
+        test -x "/usr/local/bin/$server" || exit 1; \
+    done
+ENV FIBE_DEFAULT_MCP_BIN_DIR=/usr/local/bin
 
 FROM runtime-packages AS runtime-cli-0
 ARG FIBE_CLI_VERSION

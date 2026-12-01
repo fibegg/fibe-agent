@@ -25,6 +25,7 @@ scripts/*
 !scripts/github-release.sh
 !scripts/mcp-remote-wrapper.sh
 !scripts/chrome-sandbox-wrapper.sh
+!scripts/default-mcp/
 
 node_modules
 **/node_modules

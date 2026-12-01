@@ -20,6 +20,7 @@ describe('writeMcpConfig', () => {
     );
     mkdirSync(testHome, { recursive: true });
     process.env.HOME = testHome;
+    delete process.env.FIBE_DEFAULT_MCP_BIN_DIR;
   });
 
   afterEach(() => {
@@ -932,6 +933,49 @@ describe('writeMcpConfig', () => {
         'old-gitea',
       );
     });
+  });
+
+  it('uses the baked binaries for legacy default npm MCP commands', () => {
+    process.env.AGENT_PROVIDER = 'opencode';
+    process.env.FIBE_DEFAULT_MCP_BIN_DIR = '/usr/local/bin';
+    delete process.env.OPENCODE_CONFIG_CONTENT;
+    process.env.MCP_CONFIG_JSON = JSON.stringify({
+      mcpServers: {
+        context7: {
+          command: 'npx',
+          args: ['-y', '@upstash/context7-mcp@latest'],
+          env: { CONTEXT7_API_KEY: 'test-key' },
+        },
+        playwright: {
+          command: 'npx',
+          args: ['-y', '@playwright/mcp@latest', '--headless'],
+        },
+        userContext7: {
+          command: 'npx',
+          args: ['-y', '@upstash/context7-mcp@latest'],
+        },
+      },
+    });
+
+    writeMcpConfig();
+
+    const { mcp } = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
+    expect(mcp.context7).toEqual({
+      type: 'local',
+      enabled: true,
+      command: ['/usr/local/bin/context7-mcp'],
+      environment: { CONTEXT7_API_KEY: 'test-key' },
+    });
+    expect(mcp.playwright.command).toEqual([
+      '/usr/local/bin/playwright-mcp',
+      '--headless',
+      '--no-sandbox',
+    ]);
+    expect(mcp.userContext7.command).toEqual(['npx', '-y', '@upstash/context7-mcp@latest']);
+
+    writeMcpConfig({ context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp@4.8.0'] } });
+    const updated = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
+    expect(updated.mcp.context7.command).toEqual(['npx', '-y', '@upstash/context7-mcp@4.8.0']);
   });
 
   describe('Playwright MCP sandbox', () => {

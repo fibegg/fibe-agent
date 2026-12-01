@@ -557,6 +557,32 @@ const PROVIDER_WRITERS: Record<
   },
 };
 
+const DEFAULT_NPM_MCP_SERVERS = new Map([
+  ['context7', { packageName: '@upstash/context7-mcp', binary: 'context7-mcp' }],
+  ['playwright', { packageName: '@playwright/mcp', binary: 'playwright-mcp' }],
+]);
+
+function useBundledDefaultMcpServers(
+  servers: Record<string, McpServerEntry>,
+): Record<string, McpServerEntry> {
+  const binDir = process.env.FIBE_DEFAULT_MCP_BIN_DIR;
+  if (!binDir) return servers;
+
+  const result = { ...servers };
+  for (const [name, server] of DEFAULT_NPM_MCP_SERVERS) {
+    const entry = servers[name];
+    if (entry?.command !== 'npx' || !Array.isArray(entry.args)) continue;
+    const [yes, spec, ...args] = entry.args;
+    if (
+      yes === '-y' &&
+      (spec === server.packageName || spec === `${server.packageName}@latest`)
+    ) {
+      result[name] = { ...entry, command: join(binDir, server.binary), args };
+    }
+  }
+  return result;
+}
+
 const PLAYWRIGHT_MCP_COMMANDS = new Set([
   'playwright-mcp',
   'mcp-server-playwright',
@@ -669,7 +695,10 @@ export function writeMcpConfig(
   }
 
   try {
-    writer(withPlaywrightSandboxDefault(allServers), fullManifest);
+    writer(
+      withPlaywrightSandboxDefault(useBundledDefaultMcpServers(allServers)),
+      fullManifest,
+    );
   } catch (err) {
     logger.error(`Failed to write MCP config: ${err}`);
   }

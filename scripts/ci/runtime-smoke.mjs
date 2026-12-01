@@ -79,7 +79,7 @@ await new Promise((resolve, reject) => {
 console.log('node-pty: terminal spawn and output');
 await import(require.resolve('@anthropic-ai/claude-agent-sdk'));
 console.log('Claude Agent SDK: runtime module loads');
-const { chromium } = createRequire('/usr/local/lib/node_modules/@playwright/mcp/package.json')('playwright');
+const { chromium } = createRequire('/opt/fibe/default-mcp/package.json')('playwright');
 for (const options of [{}, { executablePath: process.env.CHROME_BIN }]) {
   const browser = await chromium.launch({ ...options, headless: true, args: ['--no-sandbox'] });
   try {
@@ -119,6 +119,7 @@ try {
 await mcp('mcp-github', [], { GITHUB_PERSONAL_ACCESS_TOKEN: 'audit-placeholder' });
 await mcp('gitea-mcp', [], { GITEA_ACCESS_TOKEN: 'audit-placeholder', GITEA_HOST: 'http://127.0.0.1:1' });
 await mcp('playwright-mcp', ['--headless', '--no-sandbox']);
+await mcp('context7-mcp');
 
 let authorizationSeen = false;
 const remote = createServer(async (req, res) => {
