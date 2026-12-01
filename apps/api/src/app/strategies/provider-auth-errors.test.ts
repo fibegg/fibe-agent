@@ -17,6 +17,20 @@ describe('provider failure classifier', () => {
     expect(JSON.stringify(failure)).not.toContain('sk-test-secret');
   });
 
+  test('takes the HTTP status from the provider error after the OpenCode listening line', () => {
+    const startup = 'opencode server listening on http://127.0.0.1:4096';
+    expect(detectProviderFailure(startup)).toBeNull();
+    expect(detectProviderFailure(`${startup}\nERROR service=llm provider request failed: HTTP 503`))
+      .toMatchObject({ kind: 'provider_error', statusCode: 503, reason: 'HTTP 503' });
+  });
+
+  test.each([
+    ['OpenAI error: code=insufficient_quota', 'insufficient_quota'],
+    ['OpenAI error: You exceeded your current quota, please check your plan and billing details.', 'quota exhausted'],
+  ])('classifies OpenAI quota output without an HTTP status (%s)', (output, reason) => {
+    expect(detectProviderFailure(output)).toMatchObject({ kind: 'quota', reason });
+  });
+
   test('classifies Gemini model-not-found output', () => {
     const failure = detectProviderFailure('ModelNotFoundError: Requested entity was not found.');
     expect(failure?.kind).toBe('model_not_found');

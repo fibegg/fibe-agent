@@ -81,6 +81,7 @@ const MISSING_SESSION_PATTERNS = [
 
 const QUOTA_PATTERNS = [
   /\b(?:RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|TerminalQuotaError)\b/i,
+  /\b(?:insufficient_quota|exceeded your current quota)\b/i,
   /\bquota (?:exceeded|will reset)\b/i,
   /\bexhausted your (?:daily quota|capacity)\b/i,
   /\bquota\/rate limit exhausted\b/i,
@@ -183,7 +184,10 @@ function statusCodeFrom(value: unknown, normalized: string): number | undefined 
     return Number.parseInt(structuredStatus, 10);
   }
 
-  const match = normalized.match(/\b(?:statusCode|status|HTTP|code)\b[^0-9]{0,20}(\d{3})\b/i);
+  // Accept status fields and HTTP status text without treating URLs as status lines.
+  const match = normalized.match(
+    /(?:^|[\s{,])(?:"?(?:statusCode|status|code)"?(?:\s*[:=]\s*"?|\s+)|HTTP(?:\/\d(?:\.\d)?)?(?:\s+|:\s*))([1-5]\d{2})\b/i,
+  );
   return match ? Number.parseInt(match[1], 10) : undefined;
 }
 
@@ -205,12 +209,16 @@ export function detectProviderFailure(output: string): ProviderFailure | null {
 
   const statusCode = statusCodeFrom(structured, normalized);
   const providerStatus = providerStatusFrom(structured, normalized);
-  const baseReason = reasonFor(statusCode, providerStatus, 'provider request failed');
-
   if (QUOTA_PATTERNS.some((pattern) => pattern.test(normalized))) {
-    return { kind: 'quota', reason: baseReason, statusCode, providerStatus };
+    return {
+      kind: 'quota',
+      reason: reasonFor(statusCode, providerStatus, 'quota exhausted'),
+      statusCode,
+      providerStatus,
+    };
   }
 
+  const baseReason = reasonFor(statusCode, providerStatus, 'provider request failed');
   if (statusCode === 429 || /\brate limit(?:ed)?\b/i.test(normalized)) {
     return { kind: 'rate_limit', reason: baseReason, statusCode, providerStatus };
   }
