@@ -1,4 +1,4 @@
-const FIBE_LOGO_SRC = '/phoenix.png';
+const FIBE_LOGO_SRC = './icon.svg';
 
 export function FibeLogo({ className = '' }: { className?: string }) {
   return (

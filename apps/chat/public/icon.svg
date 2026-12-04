@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">FIBE</title>
+  <rect width="256" height="256" rx="56" fill="#19191c" />
+  <g fill="#ffffff" transform="translate(33.84 52.4) scale(1.08)">
+    <path id="tilde" d="M1 75 C7 59 15 48 29 48 C41 48 50 54 58 60 C66 66 70 70 75 70 C79 70 82 64 85 57 L103 65 C97 81 89 92 75 92 C63 92 54 86 46 80 C38 74 34 70 29 70 C25 70 22 76 19 83 Z" />
+    <path id="slash" transform="translate(79 0)" d="M4 140 L67 0 H94 L31 140 Z" />
+  </g>
+</svg>

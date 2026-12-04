@@ -7,9 +7,9 @@ describe('FibeLogo', () => {
     expect(screen.getByRole('img')).toBeTruthy();
   });
 
-  it('sets src to /phoenix.png', () => {
+  it('sets src to ./icon.svg', () => {
     render(<FibeLogo />);
-    expect(screen.getByRole('img').getAttribute('src')).toBe('/phoenix.png');
+    expect(screen.getByRole('img').getAttribute('src')).toBe('./icon.svg');
   });
 
   it('sets alt to Fibe Logo', () => {
