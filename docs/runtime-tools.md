@@ -118,10 +118,11 @@ Each installation executes the binary's version and help commands during the
 build. This checks packaging and startup; credentialed provider execution still
 requires the external provider probes.
 
-Check common runtime tools in a built image as its non-root user:
+Check common runtime tools in a built image as its non-root user. The tmpfs
+stands in for the Host's `/opt/fibe`, which every Agent binds over that path:
 
 ```sh
-docker run --rm --user node --entrypoint node \
+docker run --rm --user node --entrypoint node --tmpfs /opt/fibe \
   -v "$PWD/scripts:/audit:ro" <runtime-image> /audit/ci/runtime-smoke.mjs
 ```
 

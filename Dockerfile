@@ -251,11 +251,11 @@ RUN chmod +x /usr/local/bin/install-fibe.sh
 RUN ln -s /usr/bin/vim.tiny /usr/local/bin/vim
 
 # Install the default npm MCP servers from the runtime lockfile.
-COPY --link scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /opt/fibe/default-mcp/
+COPY --link scripts/default-mcp/package.json scripts/default-mcp/package-lock.json /usr/local/lib/fibe/default-mcp/
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --prefix /opt/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
+    npm ci --prefix /usr/local/lib/fibe/default-mcp --omit=dev --ignore-scripts --no-audit --no-fund && \
     for server in context7-mcp playwright-mcp; do \
-        ln -s "/opt/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
+        ln -s "/usr/local/lib/fibe/default-mcp/node_modules/.bin/$server" "/usr/local/bin/$server" && \
         test -x "/usr/local/bin/$server" || exit 1; \
     done
 ENV FIBE_DEFAULT_MCP_BIN_DIR=/usr/local/bin
@@ -353,10 +353,14 @@ RUN if [ "$AGENT_PROVIDER" = "gemini" ]; then \
 RUN --mount=type=cache,target=/root/.cache/uv set -eu; \
     if [ "$AGENT_PROVIDER" = "opencode" ]; then \
       version="$(node -p 'require("/usr/local/share/fibe/provider-versions.json").dockerMcp.version')"; \
-      UV_PYTHON_INSTALL_DIR=/opt/fibe/uv-python UV_TOOL_DIR=/opt/fibe/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
+      UV_PYTHON_INSTALL_DIR=/usr/local/lib/fibe/uv-python UV_TOOL_DIR=/usr/local/lib/fibe/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
         uv tool install --managed-python --python 3.12 "mcp-server-docker==$version"; \
       test -x /usr/local/bin/mcp-server-docker; \
     fi
+
+# Agents bind the Host's /opt/fibe over this path, so anything installed
+# there disappears at runtime and its /usr/local/bin links dangle.
+RUN test ! -e /opt/fibe || { echo "The image must not install under /opt/fibe (the Host bind)" >&2; exit 1; }
 
 # Doing this LAST ensures code changes don't bust the Playwright/native cache
 COPY --link --from=builder /app/apps/api/dist ./dist/

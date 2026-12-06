@@ -574,11 +574,17 @@ function useBundledDefaultMcpServers(
     if (entry?.command !== 'npx' || !Array.isArray(entry.args)) continue;
     const [yes, spec, ...args] = entry.args;
     if (
-      yes === '-y' &&
-      (spec === server.packageName || spec === `${server.packageName}@latest`)
-    ) {
-      result[name] = { ...entry, command: join(binDir, server.binary), args };
+      yes !== '-y' ||
+      (spec !== server.packageName && spec !== `${server.packageName}@latest`)
+    )
+      continue;
+    const command = join(binDir, server.binary);
+    // A missing bundled server keeps the npx command instead of a dead path.
+    if (!existsSync(command)) {
+      logger.warn(`Bundled MCP server ${command} is missing; ${name} uses npx`);
+      continue;
     }
+    result[name] = { ...entry, command, args };
   }
   return result;
 }

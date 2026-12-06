@@ -79,7 +79,7 @@ await new Promise((resolve, reject) => {
 console.log('node-pty: terminal spawn and output');
 await import(require.resolve('@anthropic-ai/claude-agent-sdk'));
 console.log('Claude Agent SDK: runtime module loads');
-const { chromium } = createRequire('/opt/fibe/default-mcp/package.json')('playwright');
+const { chromium } = createRequire('/usr/local/lib/fibe/default-mcp/package.json')('playwright');
 for (const options of [{}, { executablePath: process.env.CHROME_BIN }]) {
   const browser = await chromium.launch({ ...options, headless: true, args: ['--no-sandbox'] });
   try {

@@ -935,9 +935,17 @@ describe('writeMcpConfig', () => {
     });
   });
 
+  function bundledMcpBinDir(binaries: string[]): string {
+    const binDir = join(testHome, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    for (const binary of binaries) writeFileSync(join(binDir, binary), '');
+    return binDir;
+  }
+
   it('uses the baked binaries for legacy default npm MCP commands', () => {
     process.env.AGENT_PROVIDER = 'opencode';
-    process.env.FIBE_DEFAULT_MCP_BIN_DIR = '/usr/local/bin';
+    const binDir = bundledMcpBinDir(['context7-mcp', 'playwright-mcp']);
+    process.env.FIBE_DEFAULT_MCP_BIN_DIR = binDir;
     delete process.env.OPENCODE_CONFIG_CONTENT;
     process.env.MCP_CONFIG_JSON = JSON.stringify({
       mcpServers: {
@@ -963,11 +971,11 @@ describe('writeMcpConfig', () => {
     expect(mcp.context7).toEqual({
       type: 'local',
       enabled: true,
-      command: ['/usr/local/bin/context7-mcp'],
+      command: [join(binDir, 'context7-mcp')],
       environment: { CONTEXT7_API_KEY: 'test-key' },
     });
     expect(mcp.playwright.command).toEqual([
-      '/usr/local/bin/playwright-mcp',
+      join(binDir, 'playwright-mcp'),
       '--headless',
       '--no-sandbox',
     ]);
@@ -976,6 +984,32 @@ describe('writeMcpConfig', () => {
     writeMcpConfig({ context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp@4.8.0'] } });
     const updated = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
     expect(updated.mcp.context7.command).toEqual(['npx', '-y', '@upstash/context7-mcp@4.8.0']);
+  });
+
+  // Agents bind the Host's /opt/fibe over the image, which once hid the baked
+  // servers and left Claude Code spawning a dangling link (ENOENT).
+  it('keeps npx when a bundled default MCP binary is missing', () => {
+    process.env.AGENT_PROVIDER = 'claude-code';
+    process.env.DATA_DIR = join(testHome, 'data');
+    const binDir = bundledMcpBinDir(['context7-mcp']);
+    process.env.FIBE_DEFAULT_MCP_BIN_DIR = binDir;
+    process.env.MCP_CONFIG_JSON = JSON.stringify({
+      mcpServers: {
+        context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp@latest'] },
+        playwright: { command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
+      },
+    });
+
+    writeMcpConfig();
+
+    const { mcpServers } = JSON.parse(
+      readFileSync(join(testHome, '.claude', 'settings.json'), 'utf8'),
+    );
+    expect(mcpServers.context7.command).toBe(join(binDir, 'context7-mcp'));
+    expect(mcpServers.playwright).toEqual({
+      command: 'npx',
+      args: ['-y', '@playwright/mcp@latest', '--no-sandbox'],
+    });
   });
 
   describe('Playwright MCP sandbox', () => {
