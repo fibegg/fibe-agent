@@ -13,6 +13,7 @@ import {
   type MessageListHandle,
   type ConversationResetSeparator,
 } from './message-list';
+import { useLocalTts } from './use-local-tts';
 
 vi.mock('../api-url', () => ({
   buildApiUrl: (path: string) => path,
@@ -122,6 +123,122 @@ describe('MessageList', () => {
     expect(screen.queryByText(/\[\/?MODE/)).toBeNull();
     expect(screen.getByRole('img', { name: 'Mode: Brownfield' })).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Mode: Dialog' })).toBeTruthy();
+  });
+
+  describe('generative chat display answers', () => {
+    const answer = (text: string, a2uiMessages: unknown[] = []) =>
+      JSON.stringify({ version: 2, text, a2uiMessages });
+
+    it('renders the answer text as markdown instead of the JSON', () => {
+      const { container } = render(
+        <MessageList
+          messages={[
+            {
+              id: 'a1',
+              role: 'assistant',
+              body: answer('\n\nNo Playgrounds are **running**.'),
+              created_at: '2025-03-11T17:01:00.000Z',
+            },
+          ]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+      expect(container.querySelector('strong')?.textContent).toBe('running');
+      expect(container.textContent).toContain('No Playgrounds are running.');
+      expect(container.textContent).not.toMatch(/a2uiMessages|"version"/);
+    });
+
+    it('shows only the text when the answer carries an A2UI surface', () => {
+      const surface = {
+        version: 'v1.0',
+        createSurface: { surfaceId: 'main', components: [{ id: 'root', component: 'Column' }] },
+      };
+      const { container } = render(
+        <MessageList
+          messages={[
+            {
+              role: 'assistant',
+              body: answer('Two Playgrounds are running.', [surface]),
+              created_at: '2025-03-11T17:01:00.000Z',
+            },
+          ]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+      expect(screen.getByText('Two Playgrounds are running.')).toBeTruthy();
+      expect(container.textContent).not.toMatch(/createSurface|surfaceId|Column/);
+    });
+
+    it('strips announced work-mode markers from the answer text', () => {
+      render(
+        <MessageList
+          messages={[
+            {
+              role: 'assistant',
+              body: answer('[MODE:BROWNFIELD]\nPolished the popup.'),
+              created_at: '2025-03-11T17:01:00.000Z',
+            },
+          ]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+      expect(screen.getByText('Polished the popup.')).toBeTruthy();
+      expect(screen.queryByText(/\[MODE/)).toBeNull();
+      expect(screen.getByRole('img', { name: 'Mode: Brownfield' })).toBeTruthy();
+    });
+
+    it('renders other JSON replies unchanged', () => {
+      const body = '{"version":2,"text":"Not a display answer"}';
+      render(
+        <MessageList
+          messages={[
+            { role: 'assistant', body, created_at: '2025-03-11T17:01:00.000Z' },
+          ]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+      expect(screen.getByText(body)).toBeTruthy();
+    });
+
+    it('renders the final streamed display answer as its text', () => {
+      const { container } = render(
+        <MessageList
+          messages={[]}
+          streamingText={answer('[MODE:DIALOG]\nHere is how it works.')}
+          isStreaming
+        />,
+      );
+      expect(screen.getByText('Here is how it works.')).toBeTruthy();
+      expect(screen.getByRole('img', { name: 'Mode: Dialog' })).toBeTruthy();
+      expect(container.textContent).not.toMatch(/a2uiMessages|"version"|\[MODE/);
+    });
+
+    it('reads the answer text aloud', async () => {
+      render(
+        <MessageList
+          messages={[
+            {
+              id: 'a1',
+              role: 'assistant',
+              body: answer('[MODE:DIALOG]\nAll set.'),
+              created_at: '2025-03-11T17:01:00.000Z',
+            },
+          ]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+      const { speak } = vi.mocked(useLocalTts)();
+      fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
+      await waitFor(() => {
+        expect(speak).toHaveBeenCalledWith('All set.');
+        expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy();
+      });
+    });
   });
 
   it('does not render Activity section in assistant message when story is present', () => {
@@ -809,6 +926,45 @@ describe('MessageList', () => {
       expect(
         screen.queryByRole('button', { name: /Copy raw user message/i }),
       ).toBeNull();
+    });
+
+    it('copies the text of a display answer instead of its JSON', async () => {
+      const text = '[MODE:DIALOG]\nNo Playgrounds are **running**.';
+      render(
+        <MessageList
+          messages={[
+            {
+              role: 'assistant',
+              body: JSON.stringify({ version: 2, text, a2uiMessages: [] }),
+              created_at: '2025-03-11T17:01:00.000Z',
+            },
+          ]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: /Copy raw assistant message/i }),
+      );
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(text);
+      });
+    });
+
+    it('copies the text of a streamed display answer', async () => {
+      render(
+        <MessageList
+          messages={[]}
+          streamingText={JSON.stringify({ version: 2, text: 'Ready.', a2uiMessages: [] })}
+          isStreaming={true}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: /Copy raw assistant message/i }),
+      );
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith('Ready.');
+      });
     });
 
     it('writes streaming text to the clipboard when copy is clicked', async () => {

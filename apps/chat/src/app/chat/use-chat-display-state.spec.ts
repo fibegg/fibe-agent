@@ -44,6 +44,25 @@ describe('useChatDisplayState', () => {
     expect(!('kind' in first) && first.body).toBe('hello world');
   });
 
+  it('searches the text of display answers, not their JSON', () => {
+    const messages = [
+      {
+        role: 'assistant',
+        body: JSON.stringify({ version: 2, text: 'No Playgrounds are running.', a2uiMessages: [] }),
+        created_at: '2020-01-01',
+      },
+      { role: 'user', body: 'show a2uiMessages', created_at: '2020-01-02' },
+    ];
+    const playgrounds = renderHook(() =>
+      useChatDisplayState({ ...baseParams, messages, searchQuery: 'playgrounds' }),
+    );
+    expect(playgrounds.result.current.filteredMessages).toEqual([messages[0]]);
+    const json = renderHook(() =>
+      useChatDisplayState({ ...baseParams, messages, searchQuery: 'a2uiMessages' }),
+    );
+    expect(json.result.current.filteredMessages).toEqual([messages[1]]);
+  });
+
   it('returns lastUserMessage from lastSentMessage when set', () => {
     const { result } = renderHook(() =>
       useChatDisplayState({ ...baseParams, lastSentMessage: 'sent' }),

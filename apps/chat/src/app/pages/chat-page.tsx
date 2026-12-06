@@ -48,6 +48,7 @@ import { useChatDisplayState } from '../chat/use-chat-display-state';
 import { useChatInput } from '../chat/use-chat-input';
 import { useChatAuthUI } from '../chat/use-chat-auth-ui';
 import { useChatStreaming } from '../chat/use-chat-streaming';
+import { assistantReplyText } from '../chat/display-answer';
 import {
   FileExplorer,
   type PlaygroundEntry,
@@ -732,6 +733,11 @@ export function ChatPage() {
     resetForNewStream,
     persistenceKey: `conversation:${activeConversationId}`,
   });
+  // The Activity panel shows reply text while no reasoning arrived; a display answer shows its text.
+  const streamingReplyText = useMemo(
+    () => assistantReplyText(streamingText),
+    [streamingText],
+  );
 
   const handleStreamStartWithTimer = useCallback(
     (data?: { model?: string; startedAt?: string }) => {
@@ -1388,7 +1394,7 @@ export function ChatPage() {
               onToggle={() => setRightSidebarOpen(false)}
               isStreaming={state === CHAT_STATES.AWAITING_RESPONSE}
               reasoningText={reasoningText}
-              streamingResponseText={streamingText}
+              streamingResponseText={streamingReplyText}
               thinkingSteps={thinkingSteps}
               storyItems={displayStory}
               sessionActivity={sessionActivity}
@@ -1459,7 +1465,7 @@ export function ChatPage() {
             onToggle={() => setRightSidebarCollapsed((v) => !v)}
             isStreaming={state === CHAT_STATES.AWAITING_RESPONSE}
             reasoningText={reasoningText}
-            streamingResponseText={streamingText}
+            streamingResponseText={streamingReplyText}
             thinkingSteps={thinkingSteps}
             storyItems={displayStory}
             sessionActivity={sessionActivity}

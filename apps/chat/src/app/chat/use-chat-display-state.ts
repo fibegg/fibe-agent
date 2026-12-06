@@ -5,6 +5,7 @@ import type { ThinkingActivity } from './thinking-types';
 import { buildFullStoryItems, computeSessionStats, toTimestampMs } from '../agent-thinking-utils';
 import { useMobileBrainClasses } from './use-mobile-brain-classes';
 import type { ChatMessage, ChatListItem } from './message-list';
+import { assistantReplyText } from './display-answer';
 
 export interface UseChatDisplayStateParams {
   messages: ChatListItem[];
@@ -29,7 +30,8 @@ export function useChatDisplayState({
         ? messages
         : messages.filter((m) => {
             if ('kind' in m) return false; // pass separator through only when no filter
-            return m.body?.toLowerCase().includes(searchQuery.trim().toLowerCase());
+            const text = m.role === 'assistant' ? assistantReplyText(m.body ?? '') : m.body;
+            return text?.toLowerCase().includes(searchQuery.trim().toLowerCase());
           }),
     [messages, searchQuery]
   );

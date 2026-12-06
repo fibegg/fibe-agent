@@ -56,6 +56,7 @@ import {
   parseAgentModeText,
   type AgentWorkMode,
 } from './agent-mode-markers';
+import { assistantReplyText } from './display-answer';
 import { prepareUserMessageMarkdownForRender } from './user-markdown-prep';
 import {
   estimateMessageHeight,
@@ -491,6 +492,10 @@ const MessageRow = memo(
     const { locale, t } = useI18n();
     const { userAvatarUrl } = useAvatarConfig();
     const isUser = msg.role === 'user';
+    const replyText = useMemo(
+      () => (isUser ? msg.body : assistantReplyText(msg.body)),
+      [isUser, msg.body],
+    );
 
     // Compute tight bubble width for plain short user messages.
     // Skip when: role is assistant, message has images, message has code blocks,
@@ -604,7 +609,7 @@ const MessageRow = memo(
             ) : (
               <>
                 <AssistantMarkdown
-                  body={msg.body}
+                  body={replyText}
                   cacheKey={msg.id ? `assistant-${msg.id}` : undefined}
                 />
                 {isNoOutput && onRetry && (
@@ -631,7 +636,7 @@ const MessageRow = memo(
                       )}
                     </p>
                     <CopyRawMessageButton
-                      rawText={msg.body}
+                      rawText={replyText}
                       visualVariant="assistant"
                     />
                     {msg.id && onPlay && (
@@ -639,7 +644,7 @@ const MessageRow = memo(
                         type="button"
                         onClick={() =>
                           msg.id &&
-                          onPlay(msg.id, parseAgentModeText(msg.body).text)
+                          onPlay(msg.id, parseAgentModeText(replyText).text)
                         }
                         className={COPY_BUTTON_CLASS_ASSISTANT}
                         title={
@@ -783,12 +788,13 @@ export const MessageList = forwardRef<
     estimateSize: (index) => {
       const item = messages[index];
       if (isResetSeparator(item)) return 48;
-      const messageWidth =
-        item.role === 'user'
-          ? containerWidthPx * USER_BUBBLE_WIDTH_FRACTION
-          : containerWidthPx;
-      return estimateMessageHeight(item.body, messageWidth, {
-        hasCode: item.body.includes('```'),
+      const isUserItem = item.role === 'user';
+      const messageWidth = isUserItem
+        ? containerWidthPx * USER_BUBBLE_WIDTH_FRACTION
+        : containerWidthPx;
+      const text = isUserItem ? item.body : assistantReplyText(item.body);
+      return estimateMessageHeight(text, messageWidth, {
+        hasCode: text.includes('```'),
       });
     },
     gap: ROW_GAP,
@@ -1017,14 +1023,19 @@ export const MessageList = forwardRef<
   // since the last computation, cutting layout() calls by ~5× during streaming.
   const streamingHeightLenRef = useRef<number | null>(null);
   const streamingHeightCacheRef = useRef<number | undefined>(undefined);
+  // A structured turn streams its display answer as one final JSON chunk.
+  const streamingReplyText = useMemo(
+    () => assistantReplyText(streamingText),
+    [streamingText],
+  );
 
   const streamingBubbleMinHeight = useMemo(() => {
-    if (!isStreaming || !streamingText) {
+    if (!isStreaming || !streamingReplyText) {
       streamingHeightLenRef.current = null;
       streamingHeightCacheRef.current = undefined;
       return undefined;
     }
-    const len = streamingText.length;
+    const len = streamingReplyText.length;
     const lastLen = streamingHeightLenRef.current;
     if (
       lastLen !== null &&
@@ -1033,10 +1044,10 @@ export const MessageList = forwardRef<
       return streamingHeightCacheRef.current;
     }
     streamingHeightLenRef.current = len;
-    const h = estimateStreamingHeight(streamingText, containerWidthPx);
+    const h = estimateStreamingHeight(streamingReplyText, containerWidthPx);
     streamingHeightCacheRef.current = h;
     return h;
-  }, [isStreaming, streamingText, containerWidthPx]);
+  }, [isStreaming, streamingReplyText, containerWidthPx]);
 
   return (
     <>
@@ -1053,13 +1064,13 @@ export const MessageList = forwardRef<
           {streamingText ? (
             <>
               <AssistantMarkdown
-                body={streamingText}
+                body={streamingReplyText}
                 cacheKey="streaming-message"
                 streaming
               />
               <div className="mt-2 flex justify-end">
                 <CopyRawMessageButton
-                  rawText={streamingText}
+                  rawText={streamingReplyText}
                   visualVariant="assistant"
                 />
               </div>
