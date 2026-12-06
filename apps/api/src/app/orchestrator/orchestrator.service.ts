@@ -28,6 +28,7 @@ import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 import { AgentModeStoreService } from '../agent-mode/agent-mode.store.service';
 import { createAgentModeTriggerStream } from '../agent-mode/agent-mode-trigger-stream';
+import { withoutAnnouncedMode } from '../agent-mode/announced-mode-marker';
 import { UploadsService } from '../uploads/uploads.service';
 import type {
   AuthConnection,
@@ -1461,6 +1462,7 @@ export class OrchestratorService implements OnModuleInit {
       ctx.pendingSteerRestart = false;
       if (validate) {
         validateStructuredOutput(validate, structuredOutput);
+        structuredOutput = withoutAnnouncedMode(structuredOutput);
         // Only the validated final answer enters history and the text stream.
         emitVisibleChunk(JSON.stringify(structuredOutput));
         bcastConv(WS_EVENT.STRUCTURED_OUTPUT, { output: structuredOutput });

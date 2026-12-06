@@ -384,6 +384,23 @@ describe('OrchestratorService', () => {
     expect(ctx.activeResponseFormat).toBeUndefined();
   });
 
+  test('a generative chat answer is stored without its announced mode marker', async () => {
+    const { orch, ctx, messageStore } = await createOrchestrator();
+    ctx.isAuthenticated = true;
+    ctx.strategy.supportsStructuredOutput = () => true;
+    const output = { version: 2, text: '[MODE:DIALOG]\n\nNo Playgrounds are running.', a2uiMessages: [] };
+    spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_p, _m, _chunk, callbacks) => {
+      callbacks?.onStructuredOutput?.(output);
+    });
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    ctx.outbound$.subscribe((event) => events.push(event));
+    const generativeFormat = { type: 'json_schema' as const, schema: { type: 'object' } };
+    await orch.handleClientMessage(ctx, { action: WS_ACTION.SEND_CHAT_MESSAGE, text: 'which', responseFormat: generativeFormat });
+    const clean = { ...output, text: 'No Playgrounds are running.' };
+    expect(events.find((e) => e.type === WS_EVENT.STRUCTURED_OUTPUT)?.data).toMatchObject({ output: clean });
+    expect(messageStore.all().at(-1)).toMatchObject({ body: JSON.stringify(clean), structuredOutput: clean });
+  });
+
   test('structured stream metadata survives reconnect and completion then resets for an ordinary turn', async () => {
     const { orch, ctx, sessionRegistry, messageStore } = await createOrchestrator();
     ctx.isAuthenticated = true;

@@ -601,6 +601,7 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
   let failResumedSessionOnce: boolean;
   let hangBeforeFirstEvent: boolean;
   let omitResult: boolean;
+  let abortAfterText: boolean;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'claude-turns-'));
@@ -610,6 +611,7 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
     failResumedSessionOnce = false;
     hangBeforeFirstEvent = false;
     omitResult = false;
+    abortAfterText = false;
     (
       ClaudeSdkStrategy as unknown as { records: Map<string, unknown> }
     ).records.clear();
@@ -666,6 +668,11 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
               ],
             },
           };
+          if (abortAfterText) {
+            const abort = new Error('AbortError');
+            abort.name = 'AbortError';
+            throw abort;
+          }
           if (omitResult) return;
           yield {
             type: 'result',
@@ -738,6 +745,26 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
     expect(queryCalls[0].options.resume).toBeUndefined();
     expect(queryCalls[1].options.resume).toBe('session-0');
     expect(closedCalls).toEqual([0, 1]);
+  });
+
+  test('keeps the session of an interrupted first turn so the next message resumes it', async () => {
+    abortAfterText = true;
+    const strategy = makeStrategy(
+      false,
+      tmpDir,
+      undefined,
+      'likeable-project-1',
+    );
+    await expect(
+      strategy.executePromptStreaming('first turn', 'opus', () => undefined),
+    ).rejects.toThrow('INTERRUPTED');
+    expect(readFileSync(join(tmpDir, '.claude_session'), 'utf8')).toBe(
+      'session-0',
+    );
+
+    abortAfterText = false;
+    await strategy.executePromptStreaming('second turn', 'opus', () => undefined);
+    expect(queryCalls[1].options.resume).toBe('session-0');
   });
 
   test('rejects an incomplete SDK stream after visible text', async () => {

@@ -656,6 +656,13 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         if (this.streamInterrupted || raw === SDK_INTERRUPTED_ERROR_NAME) {
+          // Claude has already written the interrupted turn to its session. Keep
+          // the marker so the next message resumes it: without it a retry starts
+          // a fresh session that has never seen the interrupted request.
+          if (state.sessionId) {
+            record.sessionId = state.sessionId;
+            this.writeSessionMarker(workspaceDir, state.sessionId);
+          }
           throw new Error(INTERRUPTED_MESSAGE);
         }
         const authError = detectProviderAuthFailure('Claude Code', raw);
