@@ -130,14 +130,33 @@ if (args[0] === 'serve') {
       sendJson(res, 200, true);
       return;
     }
+    const syncMessageModes = new Set([
+      'empty-no-idle',
+      'null',
+      'null-before-events',
+      'hang-after-events',
+      'response-before-idle',
+      'response-before-session-error',
+    ]);
+    const promptAsyncMatch = url.pathname.match(/^\\/session\\/([^/]+)\\/prompt_async$/);
     const messageMatch = url.pathname.match(/^\\/session\\/([^/]+)\\/message$/);
-    if (req.method === 'POST' && messageMatch) {
+    if (req.method === 'POST' && promptAsyncMatch && syncMessageModes.has(process.env.OPENCODE_FAKE_MESSAGE_RESPONSE || '')) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    if (req.method === 'POST' && (promptAsyncMatch || messageMatch)) {
+      const isPromptAsync = Boolean(promptAsyncMatch);
+      const targetSessionId = (promptAsyncMatch || messageMatch)[1];
       if (process.env.OPENCODE_FAKE_MODE === 'missing-session') {
-        sendJson(res, 404, { error: 'No conversation found with session ID: ' + messageMatch[1] });
+        sendJson(res, 404, { error: 'No conversation found with session ID: ' + targetSessionId });
         return;
       }
       const body = await readBody(req);
-      record({ type: 'message-body', sessionID: messageMatch[1], query: Object.fromEntries(url.searchParams.entries()), body });
+      record({ type: 'message-body', endpoint: isPromptAsync ? 'prompt_async' : 'message', sessionID: targetSessionId, query: Object.fromEntries(url.searchParams.entries()), body });
+      if (isPromptAsync) {
+        res.writeHead(204);
+        res.end();
+      }
       const rawMessage = process.env.OPENCODE_FAKE_MESSAGE || 'fake app-server response';
       const turnNumber = ++messageCounter;
       const text = rawMessage === 'per-turn' ? 'reply-' + turnNumber : rawMessage;
@@ -148,13 +167,13 @@ if (args[0] === 'serve') {
       const reasoningPartID = 'prt_reason_' + turnNumber;
       const textPartID = 'prt_text_' + turnNumber;
       if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'empty-no-idle') {
-        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: messageMatch[1], role: 'user' } } });
-        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant' } } });
-      if (body?.format) sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant', structured: { answer: 'ok' } } } });
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: targetSessionId, role: 'user' } } });
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: targetSessionId, role: 'assistant' } } });
+      if (body?.format) sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: targetSessionId, role: 'assistant', structured: { answer: 'ok' } } } });
         sendJson(res, 200, {
           info: {
             id: assistantMessageID,
-            sessionID: messageMatch[1],
+            sessionID: targetSessionId,
             role: 'assistant',
             tokens: { input: 3, output: 0, cache: { read: 0, write: 0 }, reasoning: 0 },
           },
@@ -163,18 +182,18 @@ if (args[0] === 'serve') {
         return;
       }
       if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'session-error') {
-        sendJson(res, 200, null);
+        if (!isPromptAsync) sendJson(res, 200, null);
         await new Promise((resolve) => setTimeout(resolve, 25));
-        sendEvent(clients, { type: 'session.error', properties: { sessionID: messageMatch[1], error: { message: 'fake provider failure' } } });
+        sendEvent(clients, { type: 'session.error', properties: { sessionID: targetSessionId, error: { message: 'fake provider failure' } } });
         return;
       }
       if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'structured-session-quota') {
-        sendJson(res, 200, null);
+        if (!isPromptAsync) sendJson(res, 200, null);
         await new Promise((resolve) => setTimeout(resolve, 25));
         sendEvent(clients, {
           type: 'session.error',
           properties: {
-            sessionID: messageMatch[1],
+            sessionID: targetSessionId,
             error: {
               message: 'Provider authentication failed',
               statusCode: 429,
@@ -202,42 +221,48 @@ if (args[0] === 'serve') {
         sendJson(res, 200, null);
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      if (process.env.OPENCODE_FAKE_EVENT_ORDER === 'part-before-user-no-mode') {
-        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], parentID: userMessageID, role: 'assistant' } } });
-        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: messageMatch[1], messageID: userMessageID, type: 'text', text: prompt } } });
-        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: messageMatch[1], role: 'user' } } });
-      } else {
-        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: messageMatch[1], role: 'user' } } });
-        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: messageMatch[1], messageID: userMessageID, type: 'text', text: '[MODE]Casting...[/MODE]\\n' + prompt } } });
-        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant' } } });
+      if (isPromptAsync) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      if (body?.format) sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant', structured: { answer: 'ok' } } } });
-      sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: reasoningPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'reasoning', text: 'thinking' } } });
+      if (process.env.OPENCODE_FAKE_EVENT_ORDER === 'part-before-user-no-mode') {
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: targetSessionId, parentID: userMessageID, role: 'assistant' } } });
+        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: targetSessionId, messageID: userMessageID, type: 'text', text: prompt } } });
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: targetSessionId, role: 'user' } } });
+      } else {
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: targetSessionId, role: 'user' } } });
+        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: targetSessionId, messageID: userMessageID, type: 'text', text: '[MODE]Casting...[/MODE]\\n' + prompt } } });
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: targetSessionId, role: 'assistant' } } });
+      }
+      if (body?.format) sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: targetSessionId, role: 'assistant', structured: { answer: 'ok' } } } });
+      sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: reasoningPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'reasoning', text: 'thinking' } } });
       const snapshotFirst = process.env.OPENCODE_FAKE_EVENT_ORDER === 'snapshot-first';
       if (snapshotFirst) {
-        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: textPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'text', text } } });
+        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: textPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'text', text } } });
       }
-      sendEvent(clients, { type: 'message.part.delta', properties: { sessionID: messageMatch[1], messageID: assistantMessageID, partID: textPartID, field: 'text', delta: text.slice(0, Math.ceil(text.length / 2)) } });
+      sendEvent(clients, { type: 'message.part.delta', properties: { sessionID: targetSessionId, messageID: assistantMessageID, partID: textPartID, field: 'text', delta: text.slice(0, Math.ceil(text.length / 2)) } });
       if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'output-no-idle' ||
           (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'second-turn-hangs' && turnNumber === 2)) {
         return;
       }
-      sendEvent(clients, { type: 'message.part.delta', properties: { sessionID: messageMatch[1], messageID: assistantMessageID, partID: textPartID, field: 'text', delta: text.slice(Math.ceil(text.length / 2)) } });
+      sendEvent(clients, { type: 'message.part.delta', properties: { sessionID: targetSessionId, messageID: assistantMessageID, partID: textPartID, field: 'text', delta: text.slice(Math.ceil(text.length / 2)) } });
       if (!snapshotFirst) {
-        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: textPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'text', text } } });
+        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: textPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'text', text } } });
       }
       sendEvent(clients, { type: 'message.part.updated', properties: { part: {
-        id: 'step-' + assistantMessageID, sessionID: messageMatch[1], messageID: assistantMessageID,
+        id: 'step-' + assistantMessageID, sessionID: targetSessionId, messageID: assistantMessageID,
         type: 'step-finish', tokens: { input: 3, output: 4, cache: { read: 2 } }, cost: 0.02,
       } } });
       sendEvent(clients, { type: 'message.updated', properties: { info: {
-        id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant',
+        id: assistantMessageID, sessionID: targetSessionId, role: 'assistant',
         tokens: { input: 3, output: 4, cache: { read: 2 } }, cost: 0.02,
       } } });
       const delayTerminalEvent = process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'response-before-idle'
         || process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'response-before-session-error';
       if (!delayTerminalEvent) {
-        sendEvent(clients, { type: 'session.idle', properties: { sessionID: messageMatch[1] } });
+        sendEvent(clients, { type: 'session.idle', properties: { sessionID: targetSessionId } });
+      }
+      if (isPromptAsync) {
+        return;
       }
       if (sendNullBeforeEvents) {
         return;
@@ -253,23 +278,23 @@ if (args[0] === 'serve') {
         info: {
           id: assistantMessageID,
           ...(body?.format ? { structured: { answer: 'ok' } } : {}),
-          sessionID: messageMatch[1],
+          sessionID: targetSessionId,
           role: 'assistant',
           tokens: { input: 3, output: 4, cache: { read: 2, write: 0 }, reasoning: 0 },
           cost: 0.02,
         },
         parts: [
-          { id: reasoningPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'reasoning', text: 'thinking' },
-          { id: textPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'text', text },
+          { id: reasoningPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'reasoning', text: 'thinking' },
+          { id: textPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'text', text },
         ],
       });
       if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'response-before-idle') {
-        setTimeout(() => sendEvent(clients, { type: 'session.idle', properties: { sessionID: messageMatch[1] } }), 75);
+        setTimeout(() => sendEvent(clients, { type: 'session.idle', properties: { sessionID: targetSessionId } }), 75);
       }
       if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'response-before-session-error') {
         setTimeout(() => sendEvent(clients, {
           type: 'session.error',
-          properties: { sessionID: messageMatch[1], error: { message: 'delayed provider failure' } },
+          properties: { sessionID: targetSessionId, error: { message: 'delayed provider failure' } },
         }), 25);
       }
       return;
@@ -1673,6 +1698,10 @@ describe('OpencodeStrategy', () => {
     for (const call of httpCalls) {
       expect((call as { connection?: string }).connection).toBe('close');
     }
+    const promptAsyncCalls = requests().filter(
+      (request) => (request as { endpoint?: string }).endpoint === 'prompt_async',
+    );
+    expect(promptAsyncCalls).toHaveLength(6);
   });
 });
 

@@ -381,6 +381,7 @@ interface OpenCodeEventState {
   rejectIdle: (error: Error) => void;
   processOutputBuffer: string;
   eventTypes: string[];
+  onTurnProgress?: () => void;
   messagePostStarted: boolean;
   idleObservedAfterPost: boolean;
   currentTurnObserved: boolean;
@@ -809,6 +810,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   /** Environment overrides for non-interactive execution. */
   private static readonly YOLO_ENV: Record<string, string> = {
     OPENCODE_DISABLE_AUTOUPDATE: '1',
+    OPENCODE_DISABLE_DEFAULT_PLUGINS: '1',
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
     OPENCODE_DISABLE_PRUNE: '1',
@@ -1560,6 +1562,28 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     let idleGraceTimer: NodeJS.Timeout | null = null;
     try {
       state.messagePostStarted = true;
+      try {
+        await appServer.json<undefined>(
+          `/session/${encodeURIComponent(sessionId)}/prompt_async`,
+          {
+            method: 'POST',
+            query: this.appServerQuery(),
+            body,
+            signal: controller.signal,
+            timeoutMs,
+          },
+        );
+        this.logAppServerPhase(state, 'prompt_async_accepted');
+        return null;
+      } catch (asyncErr) {
+        const asyncMsg = errorMessage(asyncErr);
+        const promptAsyncUnsupported =
+          !this.streamInterrupted &&
+          !isAbortError(asyncErr) &&
+          !missingSessionError(asyncMsg) &&
+          /\b404\b|\bnot found\b/i.test(asyncMsg);
+        if (!promptAsyncUnsupported) throw asyncErr;
+      }
       const response = appServer.json<OpenCodeMessageResponse | null>(
         `/session/${encodeURIComponent(sessionId)}/message`,
         {
@@ -1820,23 +1844,42 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     if (this.streamInterrupted) throw new Error(INTERRUPTED_MESSAGE);
 
     let timeout: NodeJS.Timeout | null = null;
+    const allowActivityExtension = timeoutMs >= 30_000;
+    const hardDeadlineAt =
+      Date.now() +
+      (allowActivityExtension
+        ? Math.max(timeoutMs, Math.min(timeoutMs * 2, 110_000))
+        : timeoutMs);
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      timeout = setTimeout(() => {
-        this.activePromptAbort?.abort();
-        this.activeSseAbort?.abort();
-        const events = state.eventTypes.length
-          ? state.eventTypes.join(',')
-          : 'none';
-        const reason = requireIdle
-          ? 'no session.idle or session.error received after assistant output'
-          : 'no assistant output, session.idle, or session.error received';
-        reject(
-          new OpenCodeAppServerTurnTimeoutError(
-            `OpenCode app-server turn timed out after ${timeoutMs}ms for ${this.describeAppServerTurn(state)}: ${reason}; events=${events}`,
-          ),
-        );
-      }, timeoutMs);
-      timeout.unref?.();
+      const arm = () => {
+        if (timeout) clearTimeout(timeout);
+        const remaining = allowActivityExtension
+          ? Math.min(timeoutMs, Math.max(1, hardDeadlineAt - Date.now()))
+          : timeoutMs;
+        timeout = setTimeout(() => {
+          this.activePromptAbort?.abort();
+          this.activeSseAbort?.abort();
+          const events = state.eventTypes.length
+            ? state.eventTypes.join(',')
+            : 'none';
+          const reason =
+            requireIdle && state.hasVisibleOutput
+              ? 'no session.idle or session.error received after assistant output'
+              : 'no assistant output, session.idle, or session.error received';
+          reject(
+            new OpenCodeAppServerTurnTimeoutError(
+              `OpenCode app-server turn timed out after ${timeoutMs}ms for ${this.describeAppServerTurn(state)}: ${reason}; events=${events}`,
+            ),
+          );
+        }, remaining);
+        timeout.unref?.();
+      };
+      arm();
+      if (allowActivityExtension) {
+        state.onTurnProgress = () => {
+          if (Date.now() < hardDeadlineAt) arm();
+        };
+      }
     });
 
     try {
@@ -1845,6 +1888,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         timeoutPromise,
       ]);
     } finally {
+      state.onTurnProgress = undefined;
       if (timeout) clearTimeout(timeout);
     }
   }
@@ -1963,15 +2007,18 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
 
     switch (event.type) {
       case 'message.updated':
+        state.onTurnProgress?.();
         this.handleOpenCodeMessageInfo(
           state,
           props.info as OpenCodeMessage | undefined,
         );
         break;
       case 'message.part.updated':
+        state.onTurnProgress?.();
         if (props.part) this.handleOpenCodePart(state, props.part);
         break;
       case 'message.part.delta':
+        state.onTurnProgress?.();
         this.handleOpenCodePartDelta(state, props);
         break;
       case 'session.error':
