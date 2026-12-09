@@ -9,6 +9,7 @@ import {
   spyOn,
 } from 'bun:test';
 import { Logger } from '@nestjs/common';
+import { usageSnapshot } from '../provider-usage/provider-usage.snapshot';
 import { FibeSyncService } from './fibe-sync.service';
 import { SYNC_BODY_BUDGET_BYTES } from './fibe-sync-batches';
 
@@ -64,6 +65,37 @@ describe('FibeSyncService', () => {
   afterEach(() => {
     jest.useRealTimers();
     process.env.FIBE_SYNC_ENABLED = envBackup.FIBE_SYNC_ENABLED;
+  });
+
+  test('pushes the provider usage envelope and sends a newer credential clear after an in-flight PUT', async () => {
+    mockConfig.isFibeSyncEnabled = () => true;
+    mockConfig.getFibeApiUrl = () => 'https://fibe.test';
+    mockConfig.getFibeApiKey = () => 'fixture-fibe-key';
+    mockConfig.getFibeAgentId = () => 'agent-1';
+    const originalFetch = globalThis.fetch;
+    let finish!: (response: Response) => void;
+    const fetchMock = mock((): Promise<Response> => new Promise((resolve) => { finish = resolve; }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const service = new FibeSyncService(mockConfig as never);
+    try {
+      const first = usageSnapshot('openai-codex', 'api_key');
+      service.syncProviderUsage(first);
+      service.syncProviderUsage({ ...first, status: 'warning' });
+      service.syncProviderUsage(null);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://fibe.test/api/agents/agent-1/provider_usage',
+        expect.objectContaining({ method: 'PUT', body: JSON.stringify({ provider_usage: first }) }),
+      );
+      finish(new Response(null, { status: 204 }));
+      await elapse(50);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(sentBodies(fetchMock)[1]).toBe(JSON.stringify({ provider_usage: null }));
+      finish(new Response(null, { status: 204 }));
+    } finally {
+      service.onModuleDestroy();
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test('syncMessages does nothing when sync is disabled', async () => {

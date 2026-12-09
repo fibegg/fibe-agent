@@ -24,6 +24,8 @@ export const API_PATHS = {
   INIT_STATUS: '/api/init-status',
   FIBE_SYNC_SETTINGS: '/api/fibe-sync-settings',
   PROVIDER_TRAFFIC: '/api/provider-traffic',
+  PROVIDER_USAGE: '/api/provider-usage',
+  PROVIDER_USAGE_REFRESH: '/api/provider-usage/refresh',
   AGENT_SEND_MESSAGE: '/api/agent/send-message',
   PLAYGROUNDS_BROWSE: '/api/playgrounds/browse',
   PLAYGROUNDS_LINK: '/api/playgrounds/link',

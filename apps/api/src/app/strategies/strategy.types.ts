@@ -1,3 +1,4 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
 import type { ResponseFormat } from '@shared/response-format';
 export interface AuthConnection {
   sendAuthUrlGenerated(url: string): void;
@@ -47,6 +48,8 @@ export interface StreamingCallbacks {
   onTool?: (event: ToolEvent) => void;
   onAuthRequired?: (url: string) => void;
   onUsage?: (usage: TokenUsage) => void;
+  /** Session usage in a passive snapshot is the increment for this emission. */
+  onProviderUsage?: (snapshot: ProviderUsageSnapshot) => void;
 }
 
 export interface AgentRuntimeOptions {
@@ -65,7 +68,19 @@ export interface ConversationDataDirProvider {
   getConversationId?(): string;
 }
 
-export interface AgentStrategy {
+export interface ProviderUsageRefreshContext {
+  /** Ignore local provider history observed before the credentials changed. */
+  notBeforeMs?: number;
+  model?: string;
+}
+
+export interface AgentCliStrategy {
+  providerUsageCredentialFiles?(): string[];
+  refreshProviderUsage?(
+    cached: ProviderUsageSnapshot | null,
+    context?: ProviderUsageRefreshContext,
+  ): Promise<ProviderUsageSnapshot | null>;
+
   supportsStructuredOutput?(): boolean;
   ensureSettings?(): void;
   getWorkingDir?(): string | null;
@@ -92,3 +107,5 @@ export interface AgentStrategy {
     runtimeOptions?: AgentRuntimeOptions
   ): Promise<void>;
 }
+
+export type AgentStrategy = AgentCliStrategy;

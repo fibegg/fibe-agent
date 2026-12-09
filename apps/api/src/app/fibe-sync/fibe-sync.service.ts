@@ -1,3 +1,4 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '../config/config.service';
 import { FibeSyncSettingsStoreService } from './fibe-sync-settings-store.service';
@@ -41,6 +42,8 @@ interface SyncedItem {
 export class FibeSyncService {
   private readonly logger = new Logger(FibeSyncService.name);
   private stopped = false;
+  private pendingProviderUsage: ProviderUsageSnapshot | null | undefined;
+  private syncingProviderUsage = false;
   private readonly requests = new Set<AbortController>();
   private static readonly REQUEST_TIMEOUT_MS = 30_000;
   private readonly pendingSyncs = new Map<string, PendingSync>();
@@ -73,6 +76,42 @@ export class FibeSyncService {
 
   syncRawProviders(getContent: () => string, conversationId?: string): void {
     this.scheduleSync('provider_traffic', getContent, conversationId);
+  }
+
+  syncProviderUsage(snapshot: ProviderUsageSnapshot | null): void {
+    if (this.stopped || !this.config.isFibeSyncEnabled()) return;
+    this.pendingProviderUsage = snapshot;
+    if (!this.syncingProviderUsage) void this.flushProviderUsage();
+  }
+
+  private async flushProviderUsage(): Promise<void> {
+    this.syncingProviderUsage = true;
+    try {
+      while (!this.stopped && this.pendingProviderUsage !== undefined) {
+        const snapshot = this.pendingProviderUsage;
+        this.pendingProviderUsage = undefined;
+        const apiUrl = this.config.getFibeApiUrl();
+        const apiKey = this.config.getFibeApiKey();
+        const agentId = this.config.getFibeAgentId();
+        if (!apiUrl || !apiKey || !agentId) continue;
+        await this.withRequest(async (signal) => {
+          const response = await fetch(`${apiUrl}/api/agents/${encodeURIComponent(agentId)}/provider_usage`, {
+            method: 'PUT',
+            redirect: 'error',
+            signal,
+            headers: {
+              ...this.config.getFibeOwnerProofHeaders?.(),
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({ provider_usage: snapshot }),
+          });
+          await response.body?.cancel();
+        }).catch(() => undefined);
+      }
+    } finally {
+      this.syncingProviderUsage = false;
+    }
   }
 
   onModuleDestroy(): void {

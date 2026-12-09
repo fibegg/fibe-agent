@@ -12,6 +12,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import type { RuntimeStatusResponse } from '@shared/types';
 import { Throttle } from '@nestjs/throttler';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
 import { OrchestratorService } from '../orchestrator/orchestrator.service';
@@ -28,11 +29,10 @@ export class AgentController {
 
   @Throttle({ default: { limit: 600, ttl: 60_000 } })
   @Get('status')
-  getStatus(@Query('deliveryScope') deliveryScope?: string, @Query('conversationId') conversationId?: string): {
-    authenticated: boolean;
-    isProcessing: boolean;
-    queueCount: number;
-    lastError?: string;
+  getStatus(
+    @Query('deliveryScope') deliveryScope?: string,
+    @Query('conversationId') conversationId?: string,
+  ): RuntimeStatusResponse & {
     deliveryScope?: ReturnType<OrchestratorService['resolveDeliveryScope']>;
   } {
     return {
@@ -40,6 +40,7 @@ export class AgentController {
       authenticated: this.orchestrator.isAuthenticated,
       isProcessing: this.orchestrator.isProcessing,
       queueCount: this.orchestrator.queueCount,
+      providerUsage: this.orchestrator.providerUsageSnapshot,
       ...(this.orchestrator.lastError
         ? { lastError: this.orchestrator.lastError }
         : {}),

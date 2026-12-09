@@ -35,3 +35,75 @@ export type PendingPrompt = {
 } & ({ kind: 'question'; question: string; placeholder: string } | {
   kind: 'confirmation'; message: string; confirmLabel: string; cancelLabel: string;
 });
+
+export type ProviderUsageKind =
+  | 'subscription'
+  | 'prepaid_balance'
+  | 'api_key_usage'
+  | 'status_only';
+
+export type ProviderUsageStatus =
+  | 'healthy'
+  | 'warning'
+  | 'exhausted'
+  | 'auth_required'
+  | 'unknown';
+
+export type ProviderUsageWindowStatus = 'allowed' | 'allowed_warning' | 'rejected';
+
+export interface ProviderUsageWindow {
+  id: 'five_hour' | 'daily' | 'seven_day' | `window_${number}m`;
+  label: string;
+  window_seconds: number;
+  used_percent: number;
+  remaining_percent: number;
+  resets_at: string | null;
+  status: ProviderUsageWindowStatus;
+}
+
+export interface ProviderUsageBalance {
+  currency: 'USD' | 'CNY';
+  remaining: number | null;
+  limit: number | null;
+  used: number | null;
+  granted: number | null;
+  topped_up: number | null;
+  unlimited: boolean;
+  is_free_tier: boolean;
+  resets_at: string | null;
+}
+
+export interface ProviderSessionUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  total_cost_usd: number | null;
+}
+
+export interface ProviderUsageSnapshot {
+  schema_version: 1;
+  kind: ProviderUsageKind;
+  provider: string;
+  subprovider: string | null;
+  auth_mode: 'oauth' | 'api_key' | 'unknown';
+  plan_label: string | null;
+  status: ProviderUsageStatus;
+  primary_window_id: ProviderUsageWindow['id'] | null;
+  windows: ProviderUsageWindow[];
+  overage_status: ProviderUsageWindowStatus | null;
+  using_overage: boolean;
+  balance: ProviderUsageBalance | null;
+  session_usage: ProviderSessionUsage | null;
+  quota_error: string | null;
+  source: string;
+  observed_at: string;
+  refreshable: boolean;
+}
+
+export interface RuntimeStatusResponse {
+  authenticated: boolean;
+  isProcessing: boolean;
+  queueCount: number;
+  lastError?: string;
+  providerUsage?: ProviderUsageSnapshot | null;
+}

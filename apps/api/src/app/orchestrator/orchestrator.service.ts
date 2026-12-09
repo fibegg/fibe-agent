@@ -1,3 +1,4 @@
+import { ProviderUsageService } from '../provider-usage/provider-usage.service';
 import type { ResponseFormat } from '@shared/response-format';
 import { withGhWrapper } from '../github-token-refresh/github-git-credentials';
 import {
@@ -6,7 +7,7 @@ import {
   validateStructuredOutput,
   StructuredOutputError,
 } from '../strategies/structured-output';
-import { ConflictException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { exec } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -132,9 +133,19 @@ export class OrchestratorService implements OnModuleInit {
     private readonly agentModeStore: AgentModeStoreService,
     private readonly localMcp: LocalMcpService,
     private readonly conversationManager: ConversationManagerService,
+    @Optional() private readonly providerUsage?: ProviderUsageService,
   ) {}
 
+  get providerUsageSnapshot() {
+    return this.providerUsage?.getSnapshot() ?? null;
+  }
+
   async onModuleInit(): Promise<void> {
+    this.providerUsage?.subscribe((providerUsage) => {
+      this.sessionRegistry.broadcast(WS_EVENT.PROVIDER_USAGE_UPDATED, { providerUsage });
+      this.fibeSync.syncProviderUsage(providerUsage);
+    });
+    if (this.providerUsage) this.fibeSync.syncProviderUsage(this.providerUsageSnapshot);
     // Build the fibe-local entry here, where we already hold a reference to the
     // LocalMcpService and can use __dirname-based resolution without touching webpack.
     const localServer = this.localMcp.getServerLaunch();
@@ -375,6 +386,11 @@ export class OrchestratorService implements OnModuleInit {
       [WS_ACTION.CANCEL_AUTH]: () => this.handleCancelAuth(ctx),
       [WS_ACTION.REAUTHENTICATE]: () => this.handleReauthenticate(ctx),
       [WS_ACTION.LOGOUT]: () => this.handleLogout(ctx),
+      [WS_ACTION.REFRESH_PROVIDER_USAGE]: async () => {
+        const before = this.providerUsageSnapshot;
+        const providerUsage = await this.providerUsage?.refresh() ?? null;
+        if (providerUsage === before) ctx.send(WS_EVENT.PROVIDER_USAGE_UPDATED, { providerUsage });
+      },
       [WS_ACTION.SEND_CHAT_MESSAGE]: async () => {
         const processing = this.sessionRegistry.processingForConversation(
           ctx.conversationId,
@@ -477,10 +493,12 @@ export class OrchestratorService implements OnModuleInit {
     ctx.send(WS_EVENT.AGENT_MODE_UPDATED, { mode: this.agentModeStore.get() });
     ctx.send(WS_EVENT.MODEL_UPDATED, { model: this.effectiveModel() });
     ctx.send(WS_EVENT.EFFORT_UPDATED, { effort: this.effectiveEffort() });
+    if (this.providerUsage) ctx.send(WS_EVENT.PROVIDER_USAGE_UPDATED, { providerUsage: this.providerUsageSnapshot });
   }
 
   private async checkAndSendAuthStatus(ctx: SessionContext): Promise<void> {
     const authenticated = await ctx.strategy.checkAuthStatus();
+    if (authenticated) this.providerUsage?.finishCredentialChange();
     this.sharedIsAuthenticated = authenticated;
     const sessions = this.sessionRegistry.all();
     const anyProcessing = sessions.some((s) => s.isProcessing);
@@ -533,6 +551,7 @@ export class OrchestratorService implements OnModuleInit {
   private async handleReauthenticate(ctx: SessionContext): Promise<void> {
     ctx.strategy.cancelAuth();
     ctx.strategy.clearCredentials();
+    this.providerUsage?.beginCredentialChange();
     this.setAllSessionsAuthenticated(false);
     this.sessionRegistry.broadcast(WS_EVENT.AUTH_STATUS, {
       status: AUTH_STATUS_VAL.UNAUTHENTICATED,
@@ -544,6 +563,7 @@ export class OrchestratorService implements OnModuleInit {
 
   private handleLogout(ctx: SessionContext): void {
     ctx.strategy.cancelAuth();
+    this.providerUsage?.beginCredentialChange();
     this.setAllSessionsAuthenticated(false);
     for (const s of this.sessionRegistry.all()) s.isProcessing = false;
     this.sessionRegistry.broadcast(WS_EVENT.AUTH_STATUS, {
@@ -559,6 +579,7 @@ export class OrchestratorService implements OnModuleInit {
     for (const s of this.sessionRegistry.all())
       s.isAuthenticated = authenticated;
     if (authenticated) {
+      this.providerUsage?.finishCredentialChange();
       void this.recoverPendingApiRequests().catch(() => this.logger.warn('Pending caller request recovery failed'));
     }
   }
@@ -1263,6 +1284,7 @@ export class OrchestratorService implements OnModuleInit {
         ctx.send(WS_EVENT.ERROR, data);
       }
     };
+    const usageGeneration = this.providerUsage?.getGeneration();
     let requestState: 'completed' | 'failed' = 'completed';
     let accumulated = '';
     const syntheticStepId = 'generating-response';
@@ -1432,6 +1454,9 @@ export class OrchestratorService implements OnModuleInit {
         },
       };
       const callbacks = createStreamingCallbacks(streamDeps);
+      if (this.providerUsage) {
+        callbacks.onProviderUsage = (snapshot) => this.providerUsage?.recordPassiveUpdate(snapshot, usageGeneration);
+      }
       if (responseFormat) {
         callbacks.onStructuredOutput = (value) => { structuredOutput = value; };
       }
@@ -1480,6 +1505,7 @@ export class OrchestratorService implements OnModuleInit {
     } catch (err) {
       requestState = 'failed';
       const raw = err instanceof Error ? err.message : String(err);
+      this.providerUsage?.recordQuotaFailure(raw, usageGeneration);
       if (raw === INTERRUPTED_MESSAGE) {
         if (accumulated.trim()) {
           finishAgentStream(
@@ -1864,6 +1890,7 @@ export class OrchestratorService implements OnModuleInit {
     return {
       sendLogoutOutput: (text) => ctx.send(WS_EVENT.LOGOUT_OUTPUT, { text }),
       sendLogoutSuccess: () => {
+        this.providerUsage?.clear();
         this.setAllSessionsAuthenticated(false);
         this.sessionRegistry.broadcast(WS_EVENT.LOGOUT_SUCCESS);
       },

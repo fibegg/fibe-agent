@@ -3,6 +3,8 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { Module } from '@nestjs/common';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ProviderUsageController } from './provider-usage/provider-usage.controller';
+import { ProviderUsageService } from './provider-usage/provider-usage.service';
 import { AppController } from './app.controller';
 import { ConfigService } from './config/config.service';
 import { AgentAuthGuard } from './auth/agent-auth.guard';
@@ -77,6 +79,7 @@ import { ConversationsController } from './conversation/conversations.controller
     RuntimeConfigController,
     FibeSyncSettingsController,
     ProviderTrafficController,
+    ProviderUsageController,
     AgentModeController,
     ConversationsController,
   ],
@@ -106,6 +109,7 @@ import { ConversationsController } from './conversation/conversations.controller
     GithubTokenRefreshService,
     TerminalService,
     ProviderTrafficStoreService,
+    ProviderUsageService,
     ProxyService,
     GemmaRouterService,
     GemmaMcpToolsService,
