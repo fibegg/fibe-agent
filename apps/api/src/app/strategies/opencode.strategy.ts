@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import {
   detectProviderAuthFailure,
   detectProviderFailure,
@@ -50,6 +51,10 @@ const OPENCODE_APP_SERVER_TURN_TIMEOUT_ENV =
 const OPENCODE_APP_SERVER_EVENT_LOG_LIMIT = 5;
 const API_KEY_LOG_PATTERN =
   /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,})\b/g;
+const SECRET_FIELD_LOG_PATTERN =
+  /(\b(?:authorization|x-api-key|[\w-]*(?:api[-_]?key|token|password|secret))["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:Bearer|Basic)\s+)?(?:\[redacted\]|[^\s,;}\]]+))/gi;
+const AUTH_SCHEME_LOG_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
+const URL_CREDENTIAL_LOG_PATTERN = /\b(https?:\/\/)[^/\s@]+@/gi;
 const MISSING_SESSION_ERROR_PATTERNS = [
   /No conversation found with session ID:/i,
   /\b(conversation|session)\b[^\n]*\b(not found|missing)\b/i,
@@ -200,7 +205,12 @@ function errorDetectionText(error: unknown): string {
 }
 
 function sanitizeLogValue(value: string): string {
-  return value.replace(API_KEY_LOG_PATTERN, '[redacted]').slice(0, 500);
+  return stripVTControlCharacters(value)
+    .replace(SECRET_FIELD_LOG_PATTERN, '$1[redacted]')
+    .replace(AUTH_SCHEME_LOG_PATTERN, '$1 [redacted]')
+    .replace(URL_CREDENTIAL_LOG_PATTERN, '$1[redacted]@')
+    .replace(API_KEY_LOG_PATTERN, '[redacted]')
+    .slice(0, 500);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -1281,7 +1291,10 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       this.handleAppServerOutput(state, output),
     );
     const unsubscribeAppServerClose = appServer.onClose(() => {
-      const error = new Error('OpenCode app-server exited during the turn');
+      const error = new Error(this.withAppServerErrorExcerpt(
+        'OpenCode app-server exited during the turn',
+        state.processOutputBuffer,
+      ));
       state.rejectTurn(error);
       state.rejectIdle(error);
     });
@@ -1653,7 +1666,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     const failure = detectProviderFailure(errorDetectionText(error));
     const message = failure
       ? this.appServerProviderFailureMessage(state, failure)
-      : errorMessage(error);
+      : this.appServerErrorExcerpt(errorMessage(error)) || 'OpenCode app-server request failed';
     this.failAppServerTurn(state, message);
     return message;
   }
@@ -1674,7 +1687,31 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       'provider_failure',
       `stream=${output.stream} kind=${failure.kind} reason=${sanitizeLogValue(failure.reason)}`,
     );
-    this.failAppServerTurn(state, message);
+    this.failAppServerTurn(state, this.withAppServerErrorExcerpt(message, state.processOutputBuffer));
+  }
+
+  private appServerErrorExcerpt(output: string): string {
+    const nativeSecrets = Object.values(this.readNativeProviderAuth()).flatMap((entry) => {
+      const { access, key, refresh } = asRecord(entry);
+      return [access, key, refresh];
+    });
+    const secrets = [this.getStoredApiKey(), ...API_KEY_ENV_VARS.map((key) => process.env[key]), ...nativeSecrets]
+      .filter((secret): secret is string => typeof secret === 'string' && !!secret.trim())
+      .map((secret) => secret.trim())
+      .sort((a, b) => b.length - a.length);
+    let redacted = stripVTControlCharacters(output);
+    for (const secret of secrets) {
+      redacted = redacted.replaceAll(secret, '[redacted]');
+    }
+    return sanitizeLogValue(redacted).replace(/\s+/g, ' ').trim().slice(0, 160);
+  }
+
+  private withAppServerErrorExcerpt(message: string, output: string): string {
+    // Keep provider JSON bodies out of the excerpt, including incomplete objects.
+    if (output.includes('{')) return message;
+    const lastLine = output.trim().split(/\r?\n/).at(-1) ?? '';
+    const excerpt = this.appServerErrorExcerpt(lastLine);
+    return excerpt ? `${message} ${excerpt}` : message;
   }
 
   private appServerProviderFailureMessage(

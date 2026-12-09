@@ -187,6 +187,10 @@ if (args[0] === 'serve') {
         console.error('ERROR service=llm error={"name":"AI_APICallError","statusCode":429,"responseBody":{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for prompt-body-that-must-not-leak sk-test-secret"}}} stream error');
         return;
       }
+      if (process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'plain-provider-error') {
+        console.error('provider request failed: helper exit code 127; Bearer private-token-value; x-api-key=header-key-value; configured ' + process.env.ANTHROPIC_API_KEY + '; native native-opaque-value ' + 'padding '.repeat(60) + 'too-far');
+        return;
+      }
       const sendNullBeforeEvents = process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'null-before-events';
       if (sendNullBeforeEvents) {
         sendJson(res, 200, null);
@@ -286,6 +290,7 @@ describe('OpencodeStrategy', () => {
   const envKeys = [
     'HOME',
     'PATH',
+    'SESSION_DIR',
     'ANTHROPIC_API_KEY',
     'OPENAI_API_KEY',
     'GEMINI_API_KEY',
@@ -1239,6 +1244,42 @@ describe('OpencodeStrategy', () => {
     expect(message).toContain('OpenCode provider quota/rate limit exhausted');
     expect(message).not.toContain('prompt-body-that-must-not-leak');
     expect(message).not.toContain('sk-test-secret');
+  });
+
+  test('executePromptStreaming includes a short redacted excerpt from a plain provider failure', async () => {
+    const fakeBinDir = join(TEST_HOME, 'fake-bin');
+    mkdirSync(fakeBinDir, { recursive: true });
+    writeFakeOpencode(join(fakeBinDir, 'opencode'));
+    process.env.PATH = `${fakeBinDir}:${process.env.PATH ?? ''}`;
+    process.env.OPENCODE_AGENT_TRANSPORT = 'app-server';
+    process.env.OPENCODE_FAKE_MESSAGE_RESPONSE = 'plain-provider-error';
+    process.env.OPENCODE_APP_SERVER_TURN_TIMEOUT_MS = '2000';
+    process.env.ANTHROPIC_API_KEY = 'configured-opaque-value';
+    const nativeData = join(TEST_HOME, 'plain-provider-auth');
+    process.env.SESSION_DIR = nativeData;
+    mkdirSync(nativeData, { recursive: true });
+    writeFileSync(join(nativeData, 'auth.json'), JSON.stringify({
+      openai: { type: 'oauth', access: 'native-opaque-value' },
+    }));
+
+    const strategy = makeStrategy({
+      getConversationDataDir: () => join(TEST_HOME, 'plain-provider-error-conv'),
+      getDefaultConversationDataDir: () => join(TEST_HOME, 'default-data'),
+      getConversationId: () => 'plain-provider-error',
+      getEncryptionKey: () => undefined,
+    });
+
+    let message = '';
+    try {
+      await strategy.executePromptStreaming('hello', 'openai/gpt-5.4', () => undefined);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain('OpenCode provider app-server request failed');
+    expect(message).toContain('helper exit code 127; Bearer [redacted]; x-api-key=[redacted]; configured [redacted]; native [redacted]');
+    for (const hidden of ['HTTP 127', 'private-token-value', 'header-key-value', 'configured-opaque-value', 'native-opaque-value', 'too-far']) {
+      expect(message).not.toContain(hidden);
+    }
   });
 
   test('executePromptStreaming classifies structured app-server quota errors before auth-like messages', async () => {

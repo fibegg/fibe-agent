@@ -25,6 +25,24 @@ describe('provider failure classifier', () => {
   });
 
   test.each([
+    'exit code 127',
+    'exit code: 127',
+    'error={"statusCode":127}',
+    'error={"status":"127"}',
+    'error={"statusCode":400.5}',
+    'statusCode=600',
+  ])('does not report a non-HTTP failure status from %s', (output) => {
+    expect(detectProviderFailure(`provider request failed: ${output}`)).toMatchObject({
+      kind: 'provider_error', reason: 'provider request failed', statusCode: undefined,
+    });
+  });
+
+  test('finds a real HTTP failure status after a CLI exit code', () => {
+    expect(detectProviderFailure('provider request failed: exit code 127; HTTP/1.1 503 Service Unavailable'))
+      .toMatchObject({ kind: 'provider_error', reason: 'HTTP 503', statusCode: 503 });
+  });
+
+  test.each([
     ['OpenAI error: code=insufficient_quota', 'insufficient_quota'],
     ['OpenAI error: You exceeded your current quota, please check your plan and billing details.', 'quota exhausted'],
   ])('classifies OpenAI quota output without an HTTP status (%s)', (output, reason) => {

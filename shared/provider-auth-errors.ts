@@ -179,14 +179,14 @@ function collectPrimitiveText(value: unknown, parts: string[] = []): string[] {
 
 function statusCodeFrom(value: unknown, normalized: string): number | undefined {
   const structuredStatus = findField(value, ['statusCode', 'status']);
-  if (typeof structuredStatus === 'number' && Number.isFinite(structuredStatus)) return structuredStatus;
-  if (typeof structuredStatus === 'string' && /^\d{3}$/.test(structuredStatus)) {
-    return Number.parseInt(structuredStatus, 10);
+  if ((typeof structuredStatus === 'number' || typeof structuredStatus === 'string')
+    && /^[45]\d{2}$/.test(String(structuredStatus))) {
+    return Number(structuredStatus);
   }
 
-  // Accept status fields and HTTP status text without treating URLs as status lines.
+  // A bare "code" in text can be a CLI exit code. Accept explicit fields and HTTP status lines.
   const match = normalized.match(
-    /(?:^|[\s{,])(?:"?(?:statusCode|status|code)"?(?:\s*[:=]\s*"?|\s+)|HTTP(?:\/\d(?:\.\d)?)?(?:\s+|:\s*))([1-5]\d{2})\b/i,
+    /(?:^|[\s{,])(?:"?(?:statusCode|status|code)"?\s*[:=]\s*"?|status(?:Code)?\s+|HTTP(?:\/\d(?:\.\d)?)?(?:\s+|:\s*))([45]\d{2})\b(?!\.\d)/i,
   );
   return match ? Number.parseInt(match[1], 10) : undefined;
 }
