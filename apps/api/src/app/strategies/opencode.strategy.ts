@@ -1,3 +1,6 @@
+import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
+import { addSessionUsage, asRecord, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
+import { opencodeTokens, refreshDeepseekUsage, refreshOpenRouterUsage } from './opencode-provider-usage';
 import { assertStructuredOutputSupport } from './structured-output';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -20,6 +23,7 @@ import type {
   AuthConnection,
   ConversationDataDirProvider,
   LogoutConnection,
+  ProviderUsageRefreshContext,
   SteerAgentResult,
   StreamingCallbacks,
   TokenUsage,
@@ -286,6 +290,7 @@ interface OpenCodeMessage {
   id: string;
   sessionID: string;
   role: 'user' | 'assistant';
+  cost?: number;
   tokens?: {
     input?: number;
     output?: number;
@@ -299,6 +304,7 @@ interface OpenCodePart {
   sessionID: string;
   messageID: string;
   type: string;
+  cost?: number;
   text?: string;
   tool?: string;
   callID?: string;
@@ -340,6 +346,8 @@ type OpenCodeTurnSignal = 'visible_output' | 'idle';
 
 interface OpenCodeEventState {
   structuredOutput?: unknown;
+  usageByMessage: Map<string, ProviderSessionUsage>;
+  usageByStep: Map<string, { messageId: string; usage: ProviderSessionUsage }>;
   sessionId: string;
   startedAt: number;
   promptText: string;
@@ -482,6 +490,89 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     this.paths.clearSessionMarker();
   }
 
+  providerUsageCredentialFiles(): string[] {
+    const xdg = !process.env.SESSION_DIR && process.env.XDG_DATA_HOME;
+    return xdg ? [join(xdg, 'opencode', 'auth.json'), opencodeAuthFile()] : [opencodeAuthFile()];
+  }
+
+  private readNativeProviderAuth(): Record<string, unknown> {
+    for (const file of this.providerUsageCredentialFiles()) {
+      try {
+        return asRecord(JSON.parse(readFileSync(file, 'utf8')));
+      } catch { /* Try the historical OpenCode auth path. */ }
+    }
+    return {};
+  }
+
+  private usageProvider(modelProvider?: string): {
+    id: string | null;
+    key: string | null;
+    oauth: boolean;
+    baseUrl?: string;
+  } {
+    const stored = this.getStoredAuth();
+    const native = this.readNativeProviderAuth();
+    const enabled = STORED_PROVIDERS.find((provider) =>
+      STORED_PROVIDER_ENV_KEYS[provider].some((name) => process.env[name]?.trim()));
+    const nativeProvider = Object.keys(native).find((id) =>
+      ['api', 'oauth'].includes(String(asRecord(native[id]).type)));
+    const selected = (modelProvider === '(default)' ? null : modelProvider) ??
+      stored?.provider ?? enabled ?? nativeProvider ?? null;
+    if (!selected) return { id: null, key: null, oauth: false };
+
+    const normalized = selected === 'google' ? 'gemini' : selected;
+    const id = stored && normalized === OPENCODE_PROVIDER_IDS[stored.provider] ? stored.provider : normalized;
+    const envKey = STORED_PROVIDER_ENV_KEYS[id as StoredProvider]
+      ?.map((name) => process.env[name]?.trim()).find(Boolean);
+    const auth = asRecord(native[selected] ?? native[id] ?? (id === 'gemini' ? native.google : null));
+
+    let providers: Record<string, unknown> = {};
+    try {
+      providers = asRecord(JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}').provider);
+    } catch { /* Missing or invalid optional config. */ }
+    const configured = asRecord(asRecord(providers[selected] ?? providers[id]).options);
+    const configuredKey = typeof configured.apiKey === 'string' ? configured.apiKey.trim() : '';
+    const envReference = configuredKey.match(/^\{env:([A-Z0-9_]+)\}$/i);
+    const explicitKey = envReference ? process.env[envReference[1]]?.trim() :
+      configuredKey.startsWith('{') ? null : configuredKey;
+    const key = explicitKey || envKey || (stored?.provider === id ? stored.apiKey : null) ||
+      (auth.type === 'api' && typeof auth.key === 'string' ? auth.key.trim() : null);
+    const baseUrl = typeof configured.baseURL === 'string' ? configured.baseURL :
+      stored?.provider === id ? stored.baseURL : undefined;
+    return { id, key, oauth: !key && auth.type === 'oauth', baseUrl };
+  }
+
+  private passiveUsage(providerId: string | undefined, usage: ProviderSessionUsage): ProviderUsageSnapshot {
+    const { id, key, oauth } = this.usageProvider(providerId);
+    const raw = Boolean(key) || Boolean(id?.startsWith('custom-'));
+    const balanceProvider = id === 'openrouter' || id === 'deepseek';
+    return usageSnapshot('opencode', raw ? 'api_key' : oauth ? 'oauth' : 'unknown', {
+      subprovider: id, session_usage: usage, status: 'healthy',
+      kind: raw && !balanceProvider ? 'api_key_usage' : 'status_only',
+    });
+  }
+
+  async refreshProviderUsage(
+    cached: ProviderUsageSnapshot | null,
+    { model }: ProviderUsageRefreshContext = {},
+  ): Promise<ProviderUsageSnapshot> {
+    const selected = model ? parseOpencodeModel(this.resolveModelForApi(model))?.providerID : null;
+    const { id, key, oauth, baseUrl } = this.usageProvider(selected ?? cached?.subprovider ?? undefined);
+    const base = usageSnapshot('opencode', key ? 'api_key' : oauth ? 'oauth' : 'unknown', { subprovider: id });
+    if (!key || (id !== 'openrouter' && id !== 'deepseek')) return base;
+
+    const vendor = id === 'openrouter' ? 'https://openrouter.ai' : 'https://api.deepseek.com';
+    if (baseUrl) {
+      try {
+        if (new URL(baseUrl).origin !== vendor) return base;
+      } catch {
+        return base;
+      }
+    }
+    const balance = id === 'openrouter' ? await refreshOpenRouterUsage(key) : await refreshDeepseekUsage(key);
+    return balance ?? (cached?.subprovider === id ? cached : null) ?? { ...base, kind: 'status_only' };
+  }
+
   /** Reads the API key saved through the auth modal. */
   private getStoredAuth(): StoredAuth | null {
     const authFile = opencodeAuthFile();
@@ -555,6 +646,8 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
 
     const state: OpenCodeEventState = {
       sessionId: '',
+      usageByMessage: new Map(),
+      usageByStep: new Map(),
       startedAt: Date.now(),
       promptText,
       providerID: turn.providerID,
@@ -1001,78 +1094,86 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         // eslint-disable-next-line no-control-regex
         s.replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '');
 
+      const providerId = parseOpencodeModel(this.resolveModelForApi(model))?.providerID;
+      let turnUsage: ProviderSessionUsage | null = null;
+      const readLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        try {
+          const event = JSON.parse(trimmed) as {
+            type: string;
+            error?: { name?: string; data?: { message?: string } };
+            part?: {
+              type?: string;
+              text?: string;
+              name?: string;
+              summary?: string;
+              path?: string;
+              tokens?: unknown;
+              cost?: number;
+            };
+          };
+
+          switch (event.type) {
+            case 'text':
+              if (event.part?.text) {
+                if (event.part.text.trim()) hasEmittedOutput = true;
+                onChunk(event.part.text);
+              }
+              break;
+            case 'tool_call':
+              if (callbacks?.onTool && event.part) {
+                hasEmittedOutput = true;
+                callbacks.onTool({
+                  kind: 'tool_call',
+                  name: event.part.name ?? 'tool',
+                  path: event.part.path,
+                  summary: event.part.summary,
+                  details: JSON.stringify(event.part),
+                });
+              }
+              break;
+            case 'step_start':
+              hasEmittedOutput = true;
+              callbacks?.onReasoningChunk?.('Thinking…\n');
+              break;
+            case 'thinking':
+              if (event.part?.text && callbacks?.onReasoningChunk) {
+                hasEmittedOutput = true;
+                callbacks.onReasoningChunk(event.part.text);
+              }
+              break;
+            case 'step-finish':
+            case 'step_finish':
+              if (event.part?.tokens || event.part?.cost !== undefined) {
+                turnUsage = addSessionUsage(turnUsage, opencodeTokens(event.part.tokens, event.part.cost));
+              }
+              hasEmittedOutput = true;
+              callbacks?.onReasoningEnd?.();
+              break;
+            case 'error': {
+              const msg =
+                event.error?.data?.message ??
+                event.error?.name ??
+                'Unknown opencode error';
+              errorResult += msg;
+              onChunk(`⚠️ ${msg}`);
+              break;
+            }
+            default:
+              break;
+          }
+        } catch {
+          if (trimmed) hasEmittedOutput = true;
+          onChunk(trimmed);
+        }
+      };
+
       opencodeProcess.stdout?.on('data', (data: Buffer | string) => {
-        // OpenCode emits one JSON object per line.
         lineBuffer += data.toString();
         const lines = lineBuffer.split('\n');
         lineBuffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const event = JSON.parse(trimmed) as {
-              type: string;
-              error?: { name?: string; data?: { message?: string } };
-              part?: {
-                type?: string;
-                text?: string;
-                name?: string;
-                summary?: string;
-                path?: string;
-              };
-            };
-
-            switch (event.type) {
-              case 'text':
-                if (event.part?.text) {
-                  if (event.part.text.trim()) hasEmittedOutput = true;
-                  onChunk(event.part.text);
-                }
-                break;
-              case 'tool_call':
-                if (callbacks?.onTool && event.part) {
-                  hasEmittedOutput = true;
-                  callbacks.onTool({
-                    kind: 'tool_call',
-                    name: event.part.name ?? 'tool',
-                    path: event.part.path,
-                    summary: event.part.summary,
-                    details: JSON.stringify(event.part),
-                  });
-                }
-                break;
-              case 'step_start':
-                hasEmittedOutput = true;
-                callbacks?.onReasoningChunk?.('Thinking…\n');
-                break;
-              case 'thinking':
-                if (event.part?.text && callbacks?.onReasoningChunk) {
-                  hasEmittedOutput = true;
-                  callbacks.onReasoningChunk(event.part.text);
-                }
-                break;
-              case 'step_finish':
-                hasEmittedOutput = true;
-                callbacks?.onReasoningEnd?.();
-                break;
-              case 'error': {
-                const msg =
-                  event.error?.data?.message ??
-                  event.error?.name ??
-                  'Unknown opencode error';
-                errorResult += msg;
-                onChunk(`⚠️ ${msg}`);
-                break;
-              }
-              default:
-                break;
-            }
-          } catch {
-            if (trimmed) hasEmittedOutput = true;
-            onChunk(trimmed);
-          }
-        }
+        lines.forEach(readLine);
       });
 
       opencodeProcess.stderr?.on('data', (data: Buffer | string) => {
@@ -1085,21 +1186,8 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
 
       opencodeProcess.on('close', (code) => {
         this.currentStreamProcess = null;
-        if (lineBuffer.trim()) {
-          try {
-            const event = JSON.parse(lineBuffer.trim()) as {
-              type: string;
-              part?: { text?: string };
-            };
-            if (event.type === 'text' && event.part?.text) {
-              if (event.part.text.trim()) hasEmittedOutput = true;
-              onChunk(event.part.text);
-            }
-          } catch {
-            if (lineBuffer.trim()) hasEmittedOutput = true;
-            onChunk(lineBuffer.trim());
-          }
-        }
+        if (lineBuffer.trim()) readLine(lineBuffer);
+        if (turnUsage) callbacks?.onProviderUsage?.(this.passiveUsage(providerId, turnUsage));
 
         callbacks?.onReasoningEnd?.();
         if (this.streamInterrupted) {
@@ -1300,6 +1388,19 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       unsubscribeAppServerClose();
       eventStream?.stop();
       await eventStream?.done.catch(() => undefined);
+      if (callbacks?.onProviderUsage) {
+        let usage: ProviderSessionUsage | null = null;
+        for (const [id, message] of state.usageByMessage) {
+          if (this.assistantMessageBelongsToCurrentTurn(state, id)) usage = addSessionUsage(usage, message);
+        }
+        for (const step of state.usageByStep.values()) {
+          if (!state.usageByMessage.has(step.messageId) &&
+              this.assistantMessageBelongsToCurrentTurn(state, step.messageId)) {
+            usage = addSessionUsage(usage, step.usage);
+          }
+        }
+        if (usage) callbacks.onProviderUsage(this.passiveUsage(state.providerID, usage));
+      }
       this.activeSseAbort = null;
       this.activePromptAbort = null;
       await this.appServerAbort;
@@ -1779,6 +1880,9 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     if (info.id && info.role) state.messageRoleById.set(info.id, info.role);
     if (info.id && !state.currentUserMessageId)
       state.preCurrentTurnMessageIds.add(info.id);
+    if (info.role === 'assistant' && (info.tokens || info.cost !== undefined)) {
+      state.usageByMessage.set(info.id, opencodeTokens(info.tokens, info.cost));
+    }
     if (info.role === 'assistant' && info.structured !== undefined && this.assistantMessageBelongsToCurrentTurn(state, info.id)) {
       state.structuredOutput = info.structured;
       this.markAppServerVisibleOutput(state);
@@ -1845,6 +1949,9 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         this.startReasoning(state);
         break;
       case 'step-finish':
+        if (part.tokens || part.cost !== undefined) {
+          state.usageByStep.set(part.id, { messageId: part.messageID, usage: opencodeTokens(part.tokens, part.cost) });
+        }
         if (part.tokens && state.callbacks?.onUsage) {
           state.callbacks.onUsage(this.tokensFrom(part.tokens));
         }

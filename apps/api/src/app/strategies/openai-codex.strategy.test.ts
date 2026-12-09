@@ -131,6 +131,9 @@ function notify(method, params) {
 }
 
 function completeTurn(activeThreadId) {
+  notify('account/rateLimits/updated', {
+    rateLimits: { primary: { windowDurationMins: 10080, usedPercent: 81 }, secondary: null },
+  });
   notify('thread/tokenUsage/updated', {
     threadId: activeThreadId,
     turnId,
@@ -1409,12 +1412,13 @@ describe('OpenaiCodexStrategy', () => {
       });
       const chunks: string[] = [];
       const usage: Array<{ inputTokens: number; outputTokens: number }> = [];
+      const snapshots: unknown[] = [];
 
       await strategy.executePromptStreaming(
         'hello',
         'gpt-5.4',
         (chunk) => chunks.push(chunk),
-        { onUsage: (u) => usage.push(u) },
+        { onUsage: (u) => usage.push(u), onProviderUsage: (snapshot) => snapshots.push(snapshot) },
         undefined,
         { effort },
       );
@@ -1436,6 +1440,10 @@ describe('OpenaiCodexStrategy', () => {
       expect(existsSync(join(defaultDir, 'codex_workspace'))).toBe(true);
       expect(chunks).toEqual(['from app server']);
       expect(usage).toEqual([{ inputTokens: 3, outputTokens: 4 }]);
+      expect(snapshots).toMatchObject([
+        { kind: 'subscription', windows: [{ id: 'seven_day', used_percent: 81 }] },
+        { session_usage: { input_tokens: 3, output_tokens: 4 } },
+      ]);
     },
   );
 

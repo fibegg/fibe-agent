@@ -1,3 +1,6 @@
+import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
+import { sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
+import { codexRateLimits, codexTokenUsage, codexUsageDelta, readCodexRollout } from './codex-provider-usage';
 import { assertStructuredOutputSupport, parseStructuredOutput } from './structured-output';
 import { spawn } from 'node:child_process';
 import {
@@ -14,6 +17,7 @@ import type {
   AgentRuntimeOptions,
   ConversationDataDirProvider,
   LogoutConnection,
+  ProviderUsageRefreshContext,
   SteerAgentResult,
   StreamingCallbacks,
   TokenUsage,
@@ -232,6 +236,7 @@ export interface CodexExecJsonHandlers {
   onTool?: (event: ToolEvent) => void;
   onUsage?: (usage: TokenUsage) => void;
   onThreadId?: (threadId: string) => void;
+  onProviderTokens?: (usage: ProviderSessionUsage) => void;
 }
 
 interface CodexThread {
@@ -269,6 +274,7 @@ interface CodexAppServerTurnState {
   hasVisibleOutput: boolean;
   completed: boolean;
   assistantTextByItemId: Map<string, string>;
+  providerTokens?: { total: ProviderSessionUsage | null; last: ProviderSessionUsage | null };
 }
 
 interface CodexThreadItem {
@@ -411,6 +417,8 @@ export function handleCodexExecJsonLine(
 
     if (type === 'turn.completed') {
       endReasoning();
+      const providerTokens = codexTokenUsage(event.usage);
+      if (providerTokens) handlers.onProviderTokens?.(providerTokens);
       if (event.usage && handlers.onUsage) {
         handlers.onUsage({
           inputTokens: event.usage.input_tokens ?? 0,
@@ -549,6 +557,79 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
 
   hasNativeSessionSupport(): boolean {
     return this.readSessionId() !== null;
+  }
+
+  providerUsageCredentialFiles(): string[] {
+    return process.env[OPENAI_API_KEY_ENV]?.trim() ? [] : [join(this.getCodexHomeForSession(), 'auth.json')];
+  }
+
+  private isRawApiKey(): boolean {
+    if (process.env[OPENAI_API_KEY_ENV]?.trim()) return true;
+    try {
+      const auth = JSON.parse(readFileSync(join(this.getCodexHomeForSession(), 'auth.json'), 'utf8'));
+      return auth.auth_mode === 'apikey' || hasNonEmptyString(auth.OPENAI_API_KEY);
+    } catch {
+      return false;
+    }
+  }
+
+  async refreshProviderUsage(cached: ProviderUsageSnapshot | null, { notBeforeMs = 0 }: ProviderUsageRefreshContext = {}): Promise<ProviderUsageSnapshot> {
+    if (this.isRawApiKey()) return usageSnapshot('openai-codex', 'api_key', { status: 'healthy' });
+    const deadline = Date.now() + 4000;
+    const server = this.createAppServer(true);
+    let accountResponse: unknown;
+    let rateLimits: unknown;
+    const remaining = () => Math.max(1, deadline - Date.now());
+    try {
+      await this.initializeAppServer(server, remaining());
+      const [rates, account] = await Promise.allSettled([
+        server.request('account/rateLimits/read', { excludeResetCreditDetails: true }, remaining()),
+        server.request('account/read', { refreshToken: false }, remaining()),
+      ]);
+      if (rates.status === 'fulfilled') rateLimits = rates.value;
+      if (account.status === 'fulfilled') accountResponse = account.value;
+    } catch {
+      // The pinned CLI may be unavailable or offline.
+    } finally {
+      server.close('SIGKILL');
+    }
+    const root = asRecord(accountResponse);
+    const account = asRecord(root?.account);
+    if (account?.type === 'apiKey') return usageSnapshot('openai-codex', 'api_key', { status: 'healthy' });
+    if (root?.account === null && root.requiresOpenaiAuth === true) {
+      return usageSnapshot('openai-codex', 'oauth', { status: 'auth_required' });
+    }
+    const snapshot = codexRateLimits(rateLimits, account?.planType);
+    if (snapshot.windows.length || snapshot.balance) return snapshot;
+    const rollout = readCodexRollout(this.getCodexHomeForSession(), notBeforeMs);
+    const fallback = rollout.limits ?? (cached?.auth_mode === 'oauth' ? cached : null);
+    let tokens = rollout.total;
+    if (tokens && notBeforeMs > 0) tokens = rollout.baseline ? codexUsageDelta(tokens, rollout.baseline) : rollout.last;
+    return {
+      ...(fallback ?? snapshot),
+      plan_label: snapshot.plan_label ?? fallback?.plan_label ?? null,
+      session_usage: cached?.session_usage ?? tokens,
+    };
+  }
+
+  private emitProviderUsage(
+    callback: NonNullable<StreamingCallbacks['onProviderUsage']>,
+    threadId: string | null,
+    since: number,
+    turnTokens: ProviderSessionUsage | null,
+    previousTotals?: ProviderSessionUsage | null,
+    turnTotals?: ProviderSessionUsage | null,
+  ): void {
+    const raw = this.isRawApiKey();
+    const rollout = threadId ? readCodexRollout(this.getCodexHomeForSession(), since, threadId) : null;
+    const total = rollout?.total ?? turnTotals;
+    const baseline = rollout?.baseline ?? previousTotals;
+    const tokens = turnTotals && total && baseline ? codexUsageDelta(total, baseline) :
+      turnTokens ?? (total && baseline ? codexUsageDelta(total, baseline) : rollout?.last);
+    const snapshot = (!raw && rollout?.limits) || usageSnapshot('openai-codex', raw ? 'api_key' : 'oauth');
+    if (tokens || rollout?.limits) {
+      callback({ ...snapshot, session_usage: tokens ?? null, status: 'healthy' });
+    }
   }
 
   ensureSettings(): void {
@@ -808,6 +889,8 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
         model,
         existingSessionId,
       );
+      const usageStartedAt = Date.now();
+      let providerTokens: ProviderSessionUsage | null = null;
       const codexProcess = spawn(getCodexCommand(), args, {
         env: {
           ...process.env,
@@ -837,6 +920,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
           onReasoningEnd: callbacks?.onReasoningEnd,
           onTool: callbacks?.onTool,
           onUsage: callbacks?.onUsage,
+          onProviderTokens: (tokens) => { providerTokens = tokens; },
           onThreadId: (threadId) => {
             capturedThreadId = threadId;
           },
@@ -869,6 +953,9 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
         if (lineBuffer.trim()) handleJsonLine(lineBuffer);
         if (jsonState.inReasoning || stderrReasoningStarted)
           callbacks?.onReasoningEnd?.();
+        if (callbacks?.onProviderUsage) {
+          this.emitProviderUsage(callbacks.onProviderUsage, capturedThreadId ?? existingSessionId, usageStartedAt, providerTokens);
+        }
         if (this.streamInterrupted) {
           reject(new Error(INTERRUPTED_MESSAGE));
           return;
@@ -947,6 +1034,9 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
       this.handleAppServerNotification(message),
     );
     let capturedThreadId: string | null = null;
+    let usageStartedAt = Date.now();
+    const previousTotals = callbacks?.onProviderUsage && existingSessionId
+      ? readCodexRollout(this.getCodexHomeForSession(), 0, existingSessionId).total : null;
     try {
       await this.initializeAppServer(appServer);
       const threadId = existingSessionId
@@ -955,6 +1045,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
       capturedThreadId = threadId;
       this.activeAppServerThreadId = threadId;
 
+      usageStartedAt = Date.now();
       await this.runAppServerTurn(
         appServer,
         threadId,
@@ -975,6 +1066,13 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
       throw err;
     } finally {
       unsubscribe();
+      const tokens = this.appServerTurn?.providerTokens;
+      if (callbacks?.onProviderUsage && capturedThreadId) {
+        this.emitProviderUsage(
+          callbacks.onProviderUsage, capturedThreadId, usageStartedAt, tokens?.last ?? null,
+          existingSessionId ? previousTotals : sessionUsage(0, 0), tokens?.total,
+        );
+      }
       this.appServerTurn = null;
       this.pendingAppServerNotifications = [];
       this.activeAppServerThreadId = null;
@@ -983,7 +1081,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     }
   }
 
-  private createAppServer(): JsonLineRpcProcess {
+  private createAppServer(usageOnly = false): JsonLineRpcProcess {
     return new JsonLineRpcProcess(
       getCodexCommand(),
       ['app-server', '--listen', 'stdio://'],
@@ -993,8 +1091,8 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
           ...this.getProxyEnv(),
           CODEX_HOME: this.getCodexHomeForSession(),
         },
-        cwd: this.getWorkingDir(),
-        logger: this.logger,
+        cwd: usageOnly ? undefined : this.getWorkingDir(),
+        logger: usageOnly ? undefined : this.logger,
         requestTimeoutMs: CODEX_APP_SERVER_REQUEST_TIMEOUT_MS,
       },
     );
@@ -1002,11 +1100,12 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
 
   private async initializeAppServer(
     appServer: JsonLineRpcProcess,
+    timeoutMs?: number,
   ): Promise<void> {
     await appServer.request('initialize', {
       clientInfo: { name: 'fibe-agent', title: 'Fibe Agent', version: '1' },
       capabilities: { experimentalApi: true },
-    });
+    }, timeoutMs);
     appServer.notify('initialized');
   }
 
@@ -1120,6 +1219,12 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
   private handleAppServerNotification(message: JsonLineRpcMessage): void {
     const method = message.method ?? '';
     const params = (message.params ?? {}) as Record<string, unknown>;
+    if (method === 'account/rateLimits/updated' && this.appServerTurn) {
+      if (!this.isRawApiKey()) {
+        this.appServerTurn.callbacks?.onProviderUsage?.(codexRateLimits(params));
+      }
+      return;
+    }
     const turn = this.appServerTurn;
     if (!turn) {
       this.pendingAppServerNotifications.push(message);
@@ -1272,13 +1377,15 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     turn: CodexAppServerTurnState,
     params: Record<string, unknown>,
   ): void {
-    const tokenUsage = params.tokenUsage as
-      | { last?: { inputTokens?: number; outputTokens?: number } }
-      | undefined;
+    const tokenUsage = asRecord(params.tokenUsage);
+    turn.providerTokens = {
+      total: codexTokenUsage(tokenUsage?.total),
+      last: codexTokenUsage(tokenUsage?.last),
+    };
     if (!tokenUsage?.last) return;
     turn.callbacks?.onUsage?.({
-      inputTokens: tokenUsage.last.inputTokens ?? 0,
-      outputTokens: tokenUsage.last.outputTokens ?? 0,
+      inputTokens: turn.providerTokens.last?.input_tokens ?? 0,
+      outputTokens: turn.providerTokens.last?.output_tokens ?? 0,
     });
   }
 

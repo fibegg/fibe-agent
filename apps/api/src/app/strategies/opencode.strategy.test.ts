@@ -210,6 +210,14 @@ if (args[0] === 'serve') {
       if (!snapshotFirst) {
         sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: textPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'text', text } } });
       }
+      sendEvent(clients, { type: 'message.part.updated', properties: { part: {
+        id: 'step-' + assistantMessageID, sessionID: messageMatch[1], messageID: assistantMessageID,
+        type: 'step-finish', tokens: { input: 3, output: 4, cache: { read: 2 } }, cost: 0.02,
+      } } });
+      sendEvent(clients, { type: 'message.updated', properties: { info: {
+        id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant',
+        tokens: { input: 3, output: 4, cache: { read: 2 } }, cost: 0.02,
+      } } });
       const delayTerminalEvent = process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'response-before-idle'
         || process.env.OPENCODE_FAKE_MESSAGE_RESPONSE === 'response-before-session-error';
       if (!delayTerminalEvent) {
@@ -231,7 +239,8 @@ if (args[0] === 'serve') {
           ...(body?.format ? { structured: { answer: 'ok' } } : {}),
           sessionID: messageMatch[1],
           role: 'assistant',
-          tokens: { input: 3, output: 4, cache: { read: 0, write: 0 }, reasoning: 0 },
+          tokens: { input: 3, output: 4, cache: { read: 2, write: 0 }, reasoning: 0 },
+          cost: 0.02,
         },
         parts: [
           { id: reasoningPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'reasoning', text: 'thinking' },
@@ -262,6 +271,7 @@ if (process.env.OPENCODE_FAKE_MODE === 'empty') {
   process.exit(0);
 }
 console.log(JSON.stringify({ type: 'text', part: { text: process.env.OPENCODE_FAKE_MESSAGE || 'fake response' } }));
+process.stdout.write(JSON.stringify({ type: 'step_finish', part: { tokens: { input: 5, output: 6, cache: { read: 3 } }, cost: 0.03 } }));
 `,
     { mode: 0o755 },
   );
@@ -739,6 +749,27 @@ describe('OpencodeStrategy', () => {
     const args = JSON.parse(readFileSync(argsPath, 'utf8'));
     expect(args[0]).toBe('serve');
     expect(args).toContain('--print-logs');
+  });
+
+  test.each([
+    ['app-server', 3, 4, 2, 0.02],
+    ['run', 5, 6, 3, 0.03],
+  ] as const)('reports cached tokens and cost over the %s transport once', async (transport, input, output, cached, cost) => {
+    const fakeBinDir = join(TEST_HOME, 'fake-bin');
+    mkdirSync(fakeBinDir, { recursive: true });
+    writeFakeOpencode(join(fakeBinDir, 'opencode'));
+    process.env.PATH = `${fakeBinDir}:${process.env.PATH ?? ''}`;
+    process.env.OPENCODE_AGENT_TRANSPORT = transport;
+    process.env.OPENAI_API_KEY = 'fixture-openai-key';
+    const strategy = makeStrategy({ getConversationDataDir: () => join(TEST_HOME, 'usage-conv') });
+    const usage: unknown[] = [];
+    await strategy.executePromptStreaming('hello', 'openai/gpt-5.4', () => undefined, {
+      onProviderUsage: (snapshot) => usage.push(snapshot),
+    });
+    expect(usage).toMatchObject([{
+      subprovider: 'openai', kind: 'api_key_usage', balance: null,
+      session_usage: { input_tokens: input, output_tokens: output, cached_input_tokens: cached, total_cost_usd: cost },
+    }]);
   });
 
   test('clearCredentials is safe when no auth file exists', () => {

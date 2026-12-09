@@ -246,6 +246,34 @@ describe('ClaudeSdkStrategy › handleSdkMessage', () => {
     expect((usages[0] as { inputTokens: number }).inputTokens).toBe(10);
   });
 
+  test('emits subscription limits and reports raw API-key turn accounting with no balance', () => {
+    const snapshots: unknown[] = [];
+    const callbacks = { onProviderUsage: (value: unknown) => snapshots.push(value) };
+    const previousKey = process.env.ANTHROPIC_API_KEY;
+    try {
+      delete process.env.ANTHROPIC_API_KEY;
+      handleMsg(strategy, {
+        type: 'rate_limit_event', rate_limit_info: {
+          rateLimitType: 'five_hour', utilization: 0.8, status: 'allowed_warning',
+        },
+      } as SDKMessage, state, () => undefined, callbacks);
+      process.env.ANTHROPIC_API_KEY = 'fixture-anthropic-key';
+      handleMsg(strategy, {
+        type: 'result', subtype: 'success', is_error: false, result: 'ok',
+        usage: { input_tokens: 17, output_tokens: 3, cache_read_input_tokens: 8 }, total_cost_usd: 0.032,
+      } as SDKMessage, state, () => undefined, callbacks);
+      expect(snapshots).toMatchObject([
+        { kind: 'subscription', windows: [{ remaining_percent: 20 }] },
+        { kind: 'api_key_usage', balance: null, session_usage: {
+          input_tokens: 17, output_tokens: 3, cached_input_tokens: 8, total_cost_usd: 0.032,
+        } },
+      ]);
+    } finally {
+      if (previousKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = previousKey;
+    }
+  });
+
   test('result message emits result text when no text delta was seen', () => {
     handleMsg(
       strategy,

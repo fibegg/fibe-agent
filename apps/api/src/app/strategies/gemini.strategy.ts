@@ -1,3 +1,6 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
+import { sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
+import { fetchGeminiQuota, googleQuotaUsage } from './google-provider-usage';
 import { spawn } from 'node:child_process';
 import {
   existsSync,
@@ -642,6 +645,26 @@ export class GeminiStrategy extends AbstractCLIStrategy {
     }
   }
 
+  providerUsageCredentialFiles(): string[] {
+    if (process.env[GEMINI_API_KEY_ENV]?.trim()) return [];
+    return ['auth.json', 'oauth_creds.json', 'credentials.json', '.credentials.json']
+      .map((file) => join(getGeminiConfigDir(), file));
+  }
+
+  async refreshProviderUsage(): Promise<ProviderUsageSnapshot> {
+    if (process.env[GEMINI_API_KEY_ENV]?.trim() || (this.useApiTokenMode && this.getApiToken())) {
+      return usageSnapshot('gemini', 'api_key', { status: 'healthy' });
+    }
+    try {
+      const credentials = JSON.parse(readFileSync(join(getGeminiConfigDir(), 'oauth_creds.json'), 'utf8'));
+      const project = process.env.GOOGLE_CLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT_ID ||
+        (typeof credentials.project_id === 'string' ? credentials.project_id : undefined);
+      return await fetchGeminiQuota(credentials, project);
+    } catch {
+      return googleQuotaUsage(null, 'gemini');
+    }
+  }
+
   checkAuthStatus(): Promise<boolean> {
     if (this.useApiTokenMode) {
       this.ensureRuntimeSettings();
@@ -817,11 +840,19 @@ export class GeminiStrategy extends AbstractCLIStrategy {
             terminalStatus = event.status;
             if (event.error?.message) errorResult += `\n${event.error.message}`;
             const counts = event.stats;
-            if (counts)
+            if (counts) {
               callbacks?.onUsage?.({
                 inputTokens: counts.input_tokens ?? 0,
                 outputTokens: counts.output_tokens ?? 0,
               });
+            }
+            const apiKey = Boolean(env[GEMINI_API_KEY_ENV]?.trim());
+            callbacks?.onProviderUsage?.(usageSnapshot('gemini', apiKey ? 'api_key' : 'oauth', {
+              status: event.status === 'success' ? 'healthy' : 'unknown',
+              session_usage: counts ? sessionUsage(
+                counts.input_tokens, counts.output_tokens, counts.cached ?? counts.cached_tokens ?? counts.cached_input_tokens,
+              ) : null,
+            }));
           }
         } catch {
           /* plain-text warnings are not response events */
@@ -913,6 +944,12 @@ export class GeminiStrategy extends AbstractCLIStrategy {
             providerFailure?.kind === 'quota' ||
             providerFailure?.kind === 'rate_limit'
           ) {
+            callbacks?.onProviderUsage?.(usageSnapshot(
+              'gemini', env[GEMINI_API_KEY_ENV]?.trim() ? 'api_key' : 'oauth', {
+                status: 'exhausted',
+                quota_error: providerFailure.kind === 'quota' ? 'quota exhausted' : 'rate limit reached',
+              },
+            ));
             reject(
               new Error(
                 'Provider quota or rate limit exhausted for Gemini. Please try again later or switch to a different model.',

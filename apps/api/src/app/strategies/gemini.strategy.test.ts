@@ -573,12 +573,14 @@ describe('GeminiStrategy session recovery', () => {
   test('forwards current Gemini tool and token events', async () => {
     process.env.GEMINI_FAKE_MODE = 'tool-events';
     const events: unknown[] = [];
+    const snapshots: unknown[] = [];
     const strategy = new GeminiStrategy(true, {
       getConversationDataDir: () => join(testHome, 'events'),
     });
     await strategy.executePromptStreaming('hello', 'pro', () => undefined, {
       onTool: (event) => events.push(event),
       onUsage: (usage) => events.push(usage),
+      onProviderUsage: (snapshot) => snapshots.push(snapshot),
     });
     expect(events).toHaveLength(2);
     expect(events[0]).toMatchObject({
@@ -586,6 +588,9 @@ describe('GeminiStrategy session recovery', () => {
       command: 'pwd',
     });
     expect(events[1]).toEqual({ inputTokens: 20, outputTokens: 4 });
+    expect(snapshots).toMatchObject([{ kind: 'api_key_usage', balance: null, session_usage: {
+      input_tokens: 20, output_tokens: 4,
+    } }]);
   });
 
   test('does not accept partial text without successful terminal result', async () => {

@@ -1,12 +1,19 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
+import { tmpdir } from 'node:os';
+import { readUsageCommand } from '../provider-usage/provider-usage-command';
+import { asRecord, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
+import { googleQuotaUsage } from './google-provider-usage';
 import { spawn } from 'node:child_process';
 import * as pty from 'node-pty';
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -362,6 +369,47 @@ export class AntigravityStrategy extends AbstractCLIStrategy {
     connection.sendLogoutSuccess();
   }
 
+  providerUsageCredentialFiles(): string[] {
+    const directory = this.getGeminiDirForSession();
+    const files = [join(directory, 'auth.json'), join(getAntigravityDataDir(directory), 'auth.json')];
+    const keyrings = join(directory, '.local', 'share', 'keyrings');
+    try {
+      files.push(...readdirSync(keyrings).map((name) => join(keyrings, name)));
+    } catch { /* Local keyrings are optional. */ }
+    return files;
+  }
+
+  async refreshProviderUsage(): Promise<ProviderUsageSnapshot> {
+    if (this.useApiTokenMode && this.getApiKey()) {
+      return usageSnapshot('antigravity', 'api_key', { status: 'healthy' });
+    }
+    let isolatedHome: string | undefined;
+    try {
+      isolatedHome = mkdtempSync(join(tmpdir(), 'fibe-agy-usage-'));
+      const directory = this.getGeminiDirForSession();
+      const sessionData = getAntigravityDataDir(directory);
+      mkdirSync(join(isolatedHome, '.gemini'), { mode: 0o700 });
+      if (existsSync(sessionData)) {
+        symlinkSync(resolve(sessionData), join(isolatedHome, '.gemini', 'antigravity-cli'), 'dir');
+      }
+      const payload = await readUsageCommand(getAntigravityCommand(), ['usage', '--json'], {
+        env: {
+          ...this.getAntigravityProcessEnv(),
+          HOME: isolatedHome,
+          XDG_CONFIG_HOME: join(directory, '.config'),
+          XDG_DATA_HOME: join(directory, '.local', 'share'),
+          XDG_STATE_HOME: join(directory, '.local', 'state'),
+          XDG_CACHE_HOME: join(directory, '.cache'),
+        },
+      }, 5000);
+      return googleQuotaUsage(payload, 'antigravity');
+    } catch {
+      return googleQuotaUsage(null, 'antigravity');
+    } finally {
+      if (isolatedHome) rmSync(isolatedHome, { recursive: true, force: true });
+    }
+  }
+
   checkAuthStatus(): Promise<boolean> {
     return Promise.resolve(
       this.useApiTokenMode
@@ -450,6 +498,15 @@ export class AntigravityStrategy extends AbstractCLIStrategy {
           } else if (event.event === 'result') {
             result = event.result;
             usage(event.result?.usage);
+            const counts = asRecord(event.result?.usage);
+            const apiKey = this.useApiTokenMode && Boolean(this.getApiKey());
+            callbacks?.onProviderUsage?.(usageSnapshot('antigravity', apiKey ? 'api_key' : 'oauth', {
+              status: event.result?.status === 'SUCCESS' ? 'healthy' : 'unknown',
+              session_usage: event.result?.usage ? sessionUsage(
+                counts.input_tokens ?? counts.inputTokens, counts.output_tokens ?? counts.outputTokens,
+                counts.cached_input_tokens ?? counts.cachedInputTokens,
+              ) : null,
+            }));
           }
         } catch {
           parseError = true;

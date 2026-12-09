@@ -1,3 +1,6 @@
+import { readUsageCommand } from '../provider-usage/provider-usage-command';
+import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
+import { asRecord, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
 import { spawn } from 'node:child_process';
 import {
   existsSync,
@@ -7,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { detectProviderAuthFailure } from '@shared/provider-auth-errors';
+import { detectProviderAuthFailure, detectProviderFailure } from '@shared/provider-auth-errors';
 import type {
   AuthConnection,
   ConversationDataDirProvider,
@@ -97,6 +100,7 @@ interface CursorStreamEvent {
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
+    cachedInputTokens?: number;
   };
 }
 
@@ -117,6 +121,7 @@ export interface CursorExecJsonHandlers {
   onTool?: (event: ToolEvent) => void;
   onUsage?: (usage: TokenUsage) => void;
   onSessionId?: (sessionId: string) => void;
+  onProviderTokens?: (usage: ProviderSessionUsage) => void;
 }
 
 function preview(text: string | undefined): string | undefined {
@@ -239,6 +244,11 @@ export function handleCursorExecJsonLine(
     if (type === 'result') {
       endReasoning();
       state.terminalSuccess = event.subtype === 'success' && !event.is_error;
+      if (event.usage) {
+        handlers.onProviderTokens?.(sessionUsage(
+          event.usage.inputTokens, event.usage.outputTokens, event.usage.cachedInputTokens,
+        ));
+      }
       if (!state.terminalSuccess) {
         state.errorResult +=
           event.error ||
@@ -326,6 +336,23 @@ export class CursorStrategy extends AbstractCLIStrategy {
       env[CURSOR_API_KEY_ENV] = storedKey;
     }
     return env;
+  }
+
+  providerUsageCredentialFiles(): string[] {
+    return process.env[CURSOR_API_KEY_ENV]?.trim() ? [] : [this.getAuthFilePath()];
+  }
+
+  private cursorUsage(status: ProviderUsageSnapshot['status']): ProviderUsageSnapshot {
+    const raw = Boolean(process.env[CURSOR_API_KEY_ENV]?.trim() || this.getStoredApiKey());
+    return usageSnapshot('cursor', raw ? 'api_key' : process.env.CURSOR_AUTH_TOKEN?.trim() ? 'oauth' : 'unknown', { status });
+  }
+
+  async refreshProviderUsage(): Promise<ProviderUsageSnapshot> {
+    if (this.isAuthenticated()) return this.cursorUsage('healthy');
+    const status = asRecord(await readUsageCommand(getCursorCommand(), ['status', '--format', 'json'],
+      { env: this.buildCursorEnv() }, 4000));
+    if (status.isAuthenticated === true) return usageSnapshot('cursor', 'oauth', { status: 'healthy' });
+    return this.cursorUsage(status.isAuthenticated === false ? 'auth_required' : 'unknown');
   }
 
   private readSessionId(): string | null {
@@ -622,6 +649,7 @@ export class CursorStrategy extends AbstractCLIStrategy {
         hasEmittedOutput: false,
       };
       let capturedSessionId: string | null = null;
+      let providerTokens: ProviderSessionUsage | null = null;
 
       const handleJsonLine = (raw: string) => {
         handleCursorExecJsonLine(raw, jsonState, {
@@ -631,6 +659,7 @@ export class CursorStrategy extends AbstractCLIStrategy {
           onReasoningEnd: callbacks?.onReasoningEnd,
           onTool: callbacks?.onTool,
           onUsage: callbacks?.onUsage,
+          onProviderTokens: (tokens) => { providerTokens = tokens; },
           onSessionId: (sessionId) => {
             capturedSessionId = sessionId;
           },
@@ -660,6 +689,16 @@ export class CursorStrategy extends AbstractCLIStrategy {
       cursorProcess.on('close', (code) => {
         this.currentStreamProcess = null;
         if (lineBuffer.trim()) handleJsonLine(lineBuffer);
+        const failure = !jsonState.terminalSuccess || code !== 0 ? detectProviderFailure(errorResult) : null;
+        const quotaError = failure?.kind === 'quota' ? 'quota exhausted' :
+          failure?.kind === 'rate_limit' ? 'rate limit reached' : null;
+        if (providerTokens || jsonState.terminalSuccess || quotaError) {
+          callbacks?.onProviderUsage?.({
+            ...this.cursorUsage(quotaError ? 'exhausted' : jsonState.terminalSuccess ? 'healthy' : 'unknown'),
+            session_usage: providerTokens,
+            quota_error: quotaError,
+          });
+        }
 
         if (this.streamInterrupted) {
           reject(new Error(INTERRUPTED_MESSAGE));

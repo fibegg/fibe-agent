@@ -190,7 +190,8 @@ else if (process.env.AGY_AUTH === '1') {
     );
     const chunks: string[] = [],
       tools: ToolEvent[] = [],
-      counts: unknown[] = [];
+      counts: unknown[] = [],
+      snapshots: unknown[] = [];
     let completed = false;
     await agent().executePromptStreaming(
       'hello',
@@ -202,6 +203,7 @@ else if (process.env.AGY_AUTH === '1') {
       {
         onTool: (event) => tools.push(event),
         onUsage: (value) => counts.push(value),
+        onProviderUsage: (snapshot) => snapshots.push(snapshot),
       },
       undefined,
       { effort: 'low' },
@@ -210,6 +212,9 @@ else if (process.env.AGY_AUTH === '1') {
     expect(chunks).toEqual(['hel', 'lo']);
     expect(tools[0].command).toBe('echo hello');
     expect(counts).toEqual([{ inputTokens: 30, outputTokens: 4 }]);
+    expect(snapshots).toMatchObject([{ kind: 'status_only', session_usage: {
+      input_tokens: 30, output_tokens: 4, cached_input_tokens: 0, total_cost_usd: null,
+    } }]);
     expect(
       readFileSync(
         join(home, 'conversation-1', '.antigravity_session'),

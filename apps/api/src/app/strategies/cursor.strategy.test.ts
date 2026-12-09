@@ -276,18 +276,21 @@ describe('handleCursorExecJsonLine', () => {
   test('result forwards token usage when present', () => {
     const state = freshState();
     const spy = createSpy();
+    const snapshots: unknown[] = [];
+    spy.handlers.onProviderTokens = (tokens) => snapshots.push(tokens);
     handleCursorExecJsonLine(
       mkEvent({
         type: 'result',
         subtype: 'success',
         result: 'done',
-        usage: { inputTokens: 12, outputTokens: 34 },
+        usage: { inputTokens: 12, outputTokens: 34, cachedInputTokens: 8 },
       }),
       state,
       spy.handlers,
     );
     expect(spy.usage).toEqual([{ inputTokens: 12, outputTokens: 34 }]);
     expect(state.hasEmittedOutput).toBe(true);
+    expect(snapshots).toEqual([{ input_tokens: 12, output_tokens: 34, cached_input_tokens: 8, total_cost_usd: null }]);
   });
 
   test('error events mark useful output and accumulate error text', () => {
@@ -353,6 +356,22 @@ describe('CursorStrategy', () => {
       ).rejects.toThrow();
       expect(strategy.hasNativeSessionSupport()).toBe(false);
     }
+  });
+
+  test('records an exhausted API-key snapshot when a turn returns a quota error', async () => {
+    const fakeCursor = join(testHome, 'quota-cursor');
+    writeFileSync(fakeCursor, `#!/bin/sh
+echo '{"type":"result","subtype":"error","error":"HTTP 429 insufficient_quota"}'
+exit 1
+`, { mode: 0o700 });
+    process.env.CURSOR_AGENT_BIN = fakeCursor;
+    process.env.CURSOR_API_KEY = 'fixture-cursor-key';
+    const strategy = new CursorStrategy(true, { getConversationDataDir: () => testHome });
+    const snapshots: unknown[] = [];
+    await expect(strategy.executePromptStreaming('hello', '', noop, {
+      onProviderUsage: (snapshot) => snapshots.push(snapshot),
+    })).rejects.toThrow('insufficient_quota');
+    expect(snapshots).toMatchObject([{ kind: 'api_key_usage', balance: null, status: 'exhausted', quota_error: 'quota exhausted' }]);
   });
 
   test('discovers account models and native OAuth authentication via CLI contracts', async () => {

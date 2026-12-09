@@ -1,3 +1,7 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
+import { readUsageCommand } from '../provider-usage/provider-usage-command';
+import { applyWindowRollover, nonnegative, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
+import { claudeAuthUsage, claudeRateLimits } from './claude-provider-usage';
 import {
   existsSync,
   mkdirSync,
@@ -302,6 +306,7 @@ interface StreamTurnState {
   emittedTextDelta: boolean;
   errorText: string;
   sessionId: string | null;
+  resumedSessionId?: string | null;
 }
 
 type ClaudeAuthCredential =
@@ -418,6 +423,52 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
       else env[key] = value;
     }
     return env;
+  }
+
+  providerUsageCredentialFiles(): string[] {
+    return [getTokenFilePath(), join(getClaudeConfigDir(), '.credentials.json'),
+      join(getClaudeHomeDir(), '.claude', '.credentials.json')];
+  }
+
+  private isRawApiKey(credential = this.getAuthCredential()): boolean {
+    return credential?.kind === 'api' || this.getEnvApiToken() !== null;
+  }
+
+  async refreshProviderUsage(cached: ProviderUsageSnapshot | null): Promise<ProviderUsageSnapshot> {
+    const credential = this.getAuthCredential();
+    const apiKey = this.isRawApiKey(credential);
+    const env: Record<string, string | undefined> = {};
+    if (credential?.kind === 'oauth') env.CLAUDE_CODE_OAUTH_TOKEN = credential.value;
+    if (credential?.kind === 'api') {
+      env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
+      env[credential.envKey ?? 'ANTHROPIC_API_KEY'] = credential.value;
+    }
+    const payload = await readUsageCommand(resolveClaude(), ['auth', 'status'], {
+      env: this.getClaudeProcessEnv(env),
+    }, 5000);
+    return claudeAuthUsage(payload, cached && applyWindowRollover(cached, Date.now()), apiKey);
+  }
+
+  private turnCost(total: unknown, state: StreamTurnState): number | null {
+    const cost = nonnegative(total);
+    if (cost === null) return null;
+    const directory = this.getClaudeStateDir();
+    const path = directory ? join(directory, '.claude_usage_cost') : null;
+    let previous: number | null = null;
+    if (state.resumedSessionId && path) {
+      try {
+        const baseline = JSON.parse(readFileSync(path, 'utf8'));
+        if (baseline.sessionId === state.resumedSessionId) previous = nonnegative(baseline.cost);
+      } catch { /* Older sessions may have no cost baseline. */ }
+    }
+    if (path && state.sessionId) {
+      try {
+        if (directory) mkdirSync(directory, { recursive: true });
+        writeFileSync(path, JSON.stringify({ sessionId: state.sessionId, cost }), { mode: 0o600 });
+      } catch { /* Usage cannot interfere with an in-flight turn. */ }
+    }
+    if (state.resumedSessionId && previous === null) return null;
+    return previous !== null && cost >= previous ? cost - previous : cost;
   }
 
   async listModels(): Promise<string[]> {
@@ -635,6 +686,7 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
         emittedTextDelta: false,
         errorText: '',
         sessionId: record.sessionId,
+        resumedSessionId: this.readSessionMarker(workspaceDir),
       };
 
       try {
@@ -868,7 +920,24 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
       return;
     }
 
+    if (message.type === 'rate_limit_event' && callbacks?.onProviderUsage && !this.isRawApiKey()) {
+      const snapshot = claudeRateLimits(message.rate_limit_info);
+      if (snapshot) callbacks.onProviderUsage(snapshot);
+      return;
+    }
+
     if (message.type === 'result') {
+      if (message.usage && callbacks?.onProviderUsage) {
+        const apiKey = this.isRawApiKey();
+        const usage = message.usage;
+        callbacks.onProviderUsage(usageSnapshot('claude-code', apiKey ? 'api_key' : 'oauth', {
+          status: message.is_error ? 'unknown' : 'healthy',
+          session_usage: sessionUsage(
+            usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens,
+            apiKey ? this.turnCost(message.total_cost_usd, state) : null,
+          ),
+        }));
+      }
       if (message.subtype === 'success' && !message.is_error && message.structured_output !== undefined) {
         state.emittedVisibleOutput = true;
         callbacks?.onStructuredOutput?.(message.structured_output);
