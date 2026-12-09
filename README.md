@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://docs.fibe.gg/img/logo.png" alt="Fibe" width="180" />
+  <img src="apps/chat/public/icon.svg" alt="Fibe" width="180" />
 </p>
 
 <h1 align="center">Fibe Agent</h1>

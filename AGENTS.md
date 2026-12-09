@@ -49,9 +49,9 @@ pins the API runtime dependencies installed in the image with `npm ci`.
 
 ## Ground rules
 
-- A push to `main` starts the managed CI job, which runs every check and then
-  builds and publishes all provider images (about 50 minutes). Never push to
-  find out whether something works; run the focused checks below first.
+- Start image publication manually with `./release`. It runs the Compose CI in
+  `ci.yml` from the current checkout and publishes the provider images to GHCR
+  after the checks pass. Run the focused checks below before starting a release.
   Building or pushing images is a separately authorized operation.
 - Change behaviour together with its tests. A test that fails twice is a real
   failure; do not weaken assertions to get past it.
