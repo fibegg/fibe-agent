@@ -10,6 +10,7 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ClaudeSdkStrategy } from './claude-sdk.strategy';
+import { resolveLocalMcpLaunch } from '../local-mcp/local-mcp-launch';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 function makeStrategy(
@@ -884,16 +885,9 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
     expect(queryCalls[0].options.env?.CONVERSATION_ID).toBe(
       'likeable-project-1',
     );
+    const launch = resolveLocalMcpLaunch({ PORT: process.env['PORT'] });
     expect(queryCalls[0].options.mcpServers).toEqual({
-      'fibe-local': {
-        type: 'stdio',
-        command: process.execPath,
-        args: [expect.stringContaining('main.js')],
-        env: {
-          FIBE_LOCAL_MCP_SERVER: '1',
-          PORT: '3000',
-        },
-      },
+      'fibe-local': { type: 'stdio', ...launch },
     });
     expect(JSON.stringify(queryCalls[0].options.mcpServers)).not.toContain(
       'secret-token',
