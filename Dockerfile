@@ -224,10 +224,17 @@ RUN mkdir -p /etc/security/limits.d \
 RUN mkdir -p /app/data /app/playground /home/node/.cache \
     && chown -R node:node /app/data /app/playground /home/node/.cache
 
+RUN git config --system --add safe.directory "*"
+
+# Keep bundled Chromium outside the Agent's /home/node volume.
+RUN --mount=type=cache,target=/root/.npm \
+    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.64.0-alpha-1790635538000 install chromium && \
+    chmod -R a+rX /usr/local/share/ms-playwright
+
 USER node
 
-# Download Chromium browser binary as node and verify Chrome is non-root usable.
-RUN npx -y playwright@1.64.0-alpha-1790635538000 install chromium && /opt/google/chrome/chrome --version
+# Verify Chrome is usable as the runtime user.
+RUN /opt/google/chrome/chrome --version
 
 USER root
 
@@ -360,7 +367,7 @@ RUN --mount=type=cache,target=/root/.cache/uv set -eu; \
 
 # Agents bind the Host's /opt/fibe over this path, so anything installed
 # there disappears at runtime and its /usr/local/bin links dangle.
-RUN test ! -e /opt/fibe || { echo "The image must not install under /opt/fibe (the Host bind)" >&2; exit 1; }
+RUN test ! -e /opt/fibe && test ! -L /opt/fibe || { echo "The image must not install under /opt/fibe (the Host bind)" >&2; exit 1; }
 
 # Doing this LAST ensures code changes don't bust the Playwright/native cache
 COPY --link --from=builder /app/apps/api/dist ./dist/

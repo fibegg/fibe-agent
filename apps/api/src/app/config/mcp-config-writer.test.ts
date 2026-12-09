@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -938,7 +939,7 @@ describe('writeMcpConfig', () => {
   function bundledMcpBinDir(binaries: string[]): string {
     const binDir = join(testHome, 'bin');
     mkdirSync(binDir, { recursive: true });
-    for (const binary of binaries) writeFileSync(join(binDir, binary), '');
+    for (const binary of binaries) writeFileSync(join(binDir, binary), '', { mode: 0o755 });
     return binDir;
   }
 
@@ -979,6 +980,9 @@ describe('writeMcpConfig', () => {
       '--headless',
       '--no-sandbox',
     ]);
+    expect(mcp.playwright.environment).toEqual({
+      PLAYWRIGHT_BROWSERS_PATH: '/usr/local/share/ms-playwright',
+    });
     expect(mcp.userContext7.command).toEqual(['npx', '-y', '@upstash/context7-mcp@latest']);
 
     writeMcpConfig({ context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp@4.8.0'] } });
@@ -988,10 +992,11 @@ describe('writeMcpConfig', () => {
 
   // Agents bind the Host's /opt/fibe over the image, which once hid the baked
   // servers and left Claude Code spawning a dangling link (ENOENT).
-  it('keeps npx when a bundled default MCP binary is missing', () => {
+  it.each(['missing', 'not executable'])('keeps npx when a bundled default MCP binary is %s', (reason) => {
     process.env.AGENT_PROVIDER = 'claude-code';
     process.env.DATA_DIR = join(testHome, 'data');
-    const binDir = bundledMcpBinDir(['context7-mcp']);
+    const binDir = bundledMcpBinDir(reason === 'missing' ? ['context7-mcp'] : ['context7-mcp', 'playwright-mcp']);
+    if (reason === 'not executable') chmodSync(join(binDir, 'playwright-mcp'), 0o644);
     process.env.FIBE_DEFAULT_MCP_BIN_DIR = binDir;
     process.env.MCP_CONFIG_JSON = JSON.stringify({
       mcpServers: {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Logger } from '@nestjs/common';
 
@@ -6,6 +6,7 @@ const getHome = () => process.env.HOME ?? '/home/node';
 const getSessionDir = () => process.env.SESSION_DIR;
 const CLAUDE_WORKSPACE_SUBDIR = 'claude_workspace';
 const CURSOR_WORKSPACE_SUBDIR = 'cursor_workspace';
+const BUNDLED_PLAYWRIGHT_BROWSERS_PATH = '/usr/local/share/ms-playwright';
 const logger = new Logger('McpConfigWriter');
 
 /** A streamable-HTTP entry has serverUrl; a stdio entry has command and args. */
@@ -579,12 +580,20 @@ function useBundledDefaultMcpServers(
     )
       continue;
     const command = join(binDir, server.binary);
-    // A missing bundled server keeps the npx command instead of a dead path.
-    if (!existsSync(command)) {
-      logger.warn(`Bundled MCP server ${command} is missing; ${name} uses npx`);
+    try {
+      accessSync(command, constants.X_OK);
+    } catch {
+      logger.warn(`Bundled MCP server ${command} is unavailable or not executable; ${name} uses npx`);
       continue;
     }
-    result[name] = { ...entry, command, args };
+    result[name] = name === 'playwright'
+      ? {
+          ...entry,
+          command,
+          args,
+          env: { PLAYWRIGHT_BROWSERS_PATH: BUNDLED_PLAYWRIGHT_BROWSERS_PATH, ...entry.env },
+        }
+      : { ...entry, command, args };
   }
   return result;
 }

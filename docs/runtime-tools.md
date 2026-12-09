@@ -119,10 +119,11 @@ build. This checks packaging and startup; credentialed provider execution still
 requires the external provider probes.
 
 Check common runtime tools in a built image as its non-root user. The tmpfs
-stands in for the Host's `/opt/fibe`, which every Agent binds over that path:
+mounts simulate the Host's `/opt/fibe` bind and the Agent's `/home/node` volume.
 
 ```sh
 docker run --rm --user node --entrypoint node --tmpfs /opt/fibe \
+  --tmpfs /home/node:uid=1000,gid=1000 \
   -v "$PWD/scripts:/audit:ro" <runtime-image> /audit/ci/runtime-smoke.mjs
 ```
 

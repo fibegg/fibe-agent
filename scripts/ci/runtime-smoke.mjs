@@ -8,6 +8,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+const bundledPlaywrightEnv = { PLAYWRIGHT_BROWSERS_PATH: '/usr/local/share/ms-playwright' };
+
 function command(binary, args = ['--version']) {
   const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 30_000 });
   if (result.error) throw result.error;
@@ -79,7 +81,11 @@ await new Promise((resolve, reject) => {
 console.log('node-pty: terminal spawn and output');
 await import(require.resolve('@anthropic-ai/claude-agent-sdk'));
 console.log('Claude Agent SDK: runtime module loads');
+assert.equal(process.env.PLAYWRIGHT_BROWSERS_PATH, undefined);
+// Playwright resolves the browser registry when the module loads.
+process.env.PLAYWRIGHT_BROWSERS_PATH = bundledPlaywrightEnv.PLAYWRIGHT_BROWSERS_PATH;
 const { chromium } = createRequire('/usr/local/lib/fibe/default-mcp/package.json')('playwright');
+delete process.env.PLAYWRIGHT_BROWSERS_PATH;
 for (const options of [{}, { executablePath: process.env.CHROME_BIN }]) {
   const browser = await chromium.launch({ ...options, headless: true, args: ['--no-sandbox'] });
   try {
@@ -110,7 +116,7 @@ try {
     assert.ok(isPng(readFileSync(file)), `${binary} screenshot is not a PNG`);
     console.log(`${binary}: headless screenshot without sandbox flags`);
   }
-  await mcp('playwright-mcp', ['--headless', '--output-dir', screenshots], {}, async request => {
+  await mcp('playwright-mcp', ['--headless', '--output-dir', screenshots], bundledPlaywrightEnv, async request => {
     const shot = await request(3, 'tools/call', { name: 'browser_take_screenshot', arguments: {} });
     assert.ok(shot.result && !shot.result.isError, `playwright-mcp screenshot failed: ${JSON.stringify(shot)}`);
     console.log('playwright-mcp: screenshot with its default Chrome sandbox setting');
@@ -118,7 +124,7 @@ try {
 } finally { rmSync(screenshots, { recursive: true, force: true }); }
 await mcp('mcp-github', [], { GITHUB_PERSONAL_ACCESS_TOKEN: 'audit-placeholder' });
 await mcp('gitea-mcp', [], { GITEA_ACCESS_TOKEN: 'audit-placeholder', GITEA_HOST: 'http://127.0.0.1:1' });
-await mcp('playwright-mcp', ['--headless', '--no-sandbox']);
+await mcp('playwright-mcp', ['--headless', '--no-sandbox'], bundledPlaywrightEnv);
 await mcp('context7-mcp');
 
 let authorizationSeen = false;
