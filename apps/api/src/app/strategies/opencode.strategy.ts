@@ -299,6 +299,7 @@ interface OpenCodeMessage {
   structured?: unknown;
   id: string;
   sessionID: string;
+  parentID?: string;
   role: 'user' | 'assistant';
   cost?: number;
   tokens?: {
@@ -348,6 +349,7 @@ interface OpenCodeEvent {
     delta?: string;
     part?: OpenCodePart;
     info?: OpenCodeMessage | OpenCodeSession;
+    status?: { type?: string };
     error?: unknown;
   };
 }
@@ -380,10 +382,14 @@ interface OpenCodeEventState {
   processOutputBuffer: string;
   eventTypes: string[];
   messagePostStarted: boolean;
+  idleObservedAfterPost: boolean;
   currentTurnObserved: boolean;
   currentUserMessageId: string | null;
   preCurrentTurnMessageIds: Set<string>;
+  postStartMessageIds: Set<string>;
   currentAssistantMessageIds: Set<string>;
+  assistantIdsByParentUserId: Map<string, Set<string>>;
+  textPartsByMessageId: Map<string, OpenCodePart>;
   textByPartId: Map<string, string>;
   rawTextByPartId: Map<string, string>;
   partTypeById: Map<string, string>;
@@ -682,10 +688,14 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       processOutputBuffer: '',
       eventTypes: [],
       messagePostStarted: false,
+      idleObservedAfterPost: false,
       currentTurnObserved: false,
       currentUserMessageId: null,
       preCurrentTurnMessageIds: new Set(),
+      postStartMessageIds: new Set(),
       currentAssistantMessageIds: new Set(),
+      assistantIdsByParentUserId: new Map(),
+      textPartsByMessageId: new Map(),
       textByPartId: new Map(),
       rawTextByPartId: new Map(),
       partTypeById: new Map(),
@@ -1321,10 +1331,35 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
           `OpenCode app-server startup failed for ${this.describeAppServerTurn(state)}: ${sanitizeLogValue(message)}`,
         );
       }
-      eventStream = await this.openAppServerEventStream(appServer, state);
+      let activeServer = appServer;
+      try {
+        eventStream = await this.openAppServerEventStream(
+          activeServer,
+          state,
+          reusedServer ? 3_000 : OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
+        );
+      } catch (err) {
+        if (!reusedServer || this.streamInterrupted) throw err;
+        this.logAppServerPhase(
+          state,
+          'reused_event_stream_fallback_restart',
+          `reason=${sanitizeLogValue(errorMessage(err))}`,
+        );
+        const freshServer = this.createAppServer(workspaceDir, env);
+        this.activeAppServer = freshServer;
+        await this.appServer.replace(fingerprint, freshServer);
+        await freshServer.start();
+        activeServer = freshServer;
+        this.logAppServerPhase(state, 'started');
+        eventStream = await this.openAppServerEventStream(
+          activeServer,
+          state,
+          OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
+        );
+      }
       this.logAppServerPhase(state, 'event_stream_connected');
       const sessionId = await this.ensureAppServerSession(
-        appServer,
+        activeServer,
         existingSessionId,
       );
       if (this.streamInterrupted) throw new Error(INTERRUPTED_MESSAGE);
@@ -1334,7 +1369,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
 
       this.logAppServerPhase(state, 'message_post_start');
       const response = await this.postAppServerMessage(
-        appServer,
+        activeServer,
         state,
         sessionId,
         finalPrompt,
@@ -1351,6 +1386,16 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         for (const part of response.parts ?? [])
           this.handleOpenCodePart(state, part);
         this.handleOpenCodeMessageInfo(state, response.info);
+        if (
+          state.idleObservedAfterPost &&
+          !state.idle &&
+          (state.hasVisibleOutput || state.structuredOutput !== undefined)
+        ) {
+          state.idle = true;
+          this.endReasoning(state);
+          state.resolveIdle();
+          state.resolveTurn('idle');
+        }
       }
       if (!response) {
         await this.waitForAppServerTurnEvents(state, turnTimeoutMs, true);
@@ -1423,8 +1468,10 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       this.appServerAbort = undefined;
       this.activeAppServerSessionId = null;
       this.activeAppServerState = null;
+      if (!completed || this.streamInterrupted) {
+        await this.appServer.stop(this.activeAppServer ?? appServer);
+      }
       this.activeAppServer = null;
-      if (!completed || this.streamInterrupted) await this.appServer.stop(appServer);
     }
   }
 
@@ -1510,6 +1557,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     const variant = normalizeVariant(runtimeOptions?.effort);
     if (variant) body.variant = variant;
 
+    let idleGraceTimer: NodeJS.Timeout | null = null;
     try {
       state.messagePostStarted = true;
       const response = appServer.json<OpenCodeMessageResponse | null>(
@@ -1522,12 +1570,19 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
           timeoutMs,
         },
       );
+      const idleSignal = state.idleResult.then(
+        () =>
+          new Promise<{ type: 'turn_signal'; reason: 'idle' }>((resolve) => {
+            idleGraceTimer = setTimeout(
+              () => resolve({ type: 'turn_signal', reason: 'idle' }),
+              150,
+            );
+            idleGraceTimer.unref?.();
+          }),
+      );
       const result = await Promise.race([
         response.then((value) => ({ type: 'response' as const, value })),
-        state.turnResult.then((reason) => ({
-          type: 'turn_signal' as const,
-          reason,
-        })),
+        idleSignal,
       ]);
       if (result.type === 'turn_signal') {
         controller.abort();
@@ -1546,12 +1601,19 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       if (isAbortError(err) || /\btimed out\b/i.test(message)) {
         this.activePromptAbort?.abort();
         this.activeSseAbort?.abort();
+        const events = state.eventTypes.length
+          ? state.eventTypes.join(',')
+          : 'none';
+        const detail = state.hasVisibleOutput
+          ? `no session.idle or session.error received after assistant output; events=${events}`
+          : sanitizeLogValue(message);
         throw new OpenCodeAppServerTurnTimeoutError(
-          `OpenCode app-server message POST timed out after ${timeoutMs}ms for ${this.describeAppServerTurn(state)}: ${sanitizeLogValue(message)}`,
+          `OpenCode app-server message POST timed out after ${timeoutMs}ms for ${this.describeAppServerTurn(state)}: ${detail}`,
         );
       }
       throw err;
     } finally {
+      if (idleGraceTimer) clearTimeout(idleGraceTimer);
       controller.abort();
       if (this.activePromptAbort === controller) this.activePromptAbort = null;
     }
@@ -1609,6 +1671,12 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     state.preCurrentTurnMessageIds.delete(messageId);
     state.currentUserMessageId = messageId;
     state.currentTurnObserved = true;
+    const childAssistants = state.assistantIdsByParentUserId.get(messageId);
+    if (childAssistants) {
+      for (const assistantId of childAssistants) {
+        this.markCurrentAssistantMessage(state, assistantId);
+      }
+    }
   }
 
   private markCurrentAssistantMessage(
@@ -1784,17 +1852,19 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   private async openAppServerEventStream(
     appServer: HttpAppServerProcess,
     state: OpenCodeEventState,
+    connectTimeoutMs = OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
   ): Promise<{ stop: () => void; done: Promise<void> }> {
     const controller = new AbortController();
     this.activeSseAbort = controller;
-    const timeout = setTimeout(
-      () => controller.abort(),
-      OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
-    );
+    const timeout = setTimeout(() => controller.abort(), connectTimeoutMs);
     timeout.unref?.();
     let res: Response;
     try {
       res = await fetch(appServer.url('/event', this.appServerQuery()), {
+        headers: {
+          Accept: 'text/event-stream',
+          Connection: 'close',
+        },
         signal: controller.signal,
       });
     } catch (err) {
@@ -1802,7 +1872,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       const message = errorMessage(err);
       if (isAbortError(err)) {
         throw new OpenCodeAppServerTurnTimeoutError(
-          `OpenCode app-server event stream did not connect after ${OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS}ms for ${this.describeAppServerTurn(state)}: ${sanitizeLogValue(message)}`,
+          `OpenCode app-server event stream did not connect after ${connectTimeoutMs}ms for ${this.describeAppServerTurn(state)}: ${sanitizeLogValue(message)}`,
         );
       }
       throw err;
@@ -1842,20 +1912,35 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) return;
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    if (signal.aborted) {
+      onAbort();
+      reader.releaseLock();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
     const decoder = new TextDecoder();
     let buffer = '';
 
-    while (!signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        this.handleOpenCodeEvent(state, trimmed.slice('data:'.length).trim());
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          this.handleOpenCodeEvent(state, trimmed.slice('data:'.length).trim());
+        }
       }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
   }
 
@@ -1899,16 +1984,31 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
           state.onChunk(`⚠️ ${msg}`);
         }
         break;
-      case 'session.idle':
-        if (props.sessionID === state.sessionId && state.currentTurnObserved) {
-          state.idle = true;
-          this.endReasoning(state);
-          state.resolveIdle();
-          state.resolveTurn('idle');
+      case 'session.status':
+        if (props.status?.type === 'idle') {
+          this.handleOpenCodeSessionIdle(state, props.sessionID);
         }
+        break;
+      case 'session.idle':
+        this.handleOpenCodeSessionIdle(state, props.sessionID);
         break;
       default:
         break;
+    }
+  }
+
+  private handleOpenCodeSessionIdle(
+    state: OpenCodeEventState,
+    sessionID: string | undefined,
+  ): void {
+    if (sessionID !== state.sessionId) return;
+    if (state.currentTurnObserved) {
+      state.idle = true;
+      this.endReasoning(state);
+      state.resolveIdle();
+      state.resolveTurn('idle');
+    } else if (state.messagePostStarted && state.postStartMessageIds.size > 0) {
+      state.idleObservedAfterPost = true;
     }
   }
 
@@ -1918,6 +2018,33 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   ): void {
     if (!info || info.sessionID !== state.sessionId) return;
     if (info.id && info.role) state.messageRoleById.set(info.id, info.role);
+    if (
+      info.id &&
+      state.messagePostStarted &&
+      !state.preCurrentTurnMessageIds.has(info.id)
+    ) {
+      state.postStartMessageIds.add(info.id);
+    }
+    if (info.role === 'assistant' && info.id && info.parentID) {
+      let children = state.assistantIdsByParentUserId.get(info.parentID);
+      if (!children) {
+        children = new Set();
+        state.assistantIdsByParentUserId.set(info.parentID, children);
+      }
+      children.add(info.id);
+      if (
+        state.currentUserMessageId &&
+        info.parentID === state.currentUserMessageId
+      ) {
+        this.markCurrentAssistantMessage(state, info.id);
+      }
+    }
+    if (info.role === 'user' && info.id && !state.currentUserMessageId) {
+      const seenPart = state.textPartsByMessageId.get(info.id);
+      if (seenPart && this.userPartMatchesCurrentPrompt(state, seenPart)) {
+        this.markCurrentUserMessage(state, info.id);
+      }
+    }
     if (info.id && !state.currentUserMessageId)
       state.preCurrentTurnMessageIds.add(info.id);
     if (info.role === 'assistant' && (info.tokens || info.cost !== undefined)) {
@@ -1952,10 +2079,18 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   ): void {
     if (part.sessionID !== state.sessionId) return;
     state.partTypeById.set(part.id, part.type);
+    if (
+      part.messageID &&
+      state.messagePostStarted &&
+      !state.preCurrentTurnMessageIds.has(part.messageID)
+    ) {
+      state.postStartMessageIds.add(part.messageID);
+    }
     if (!state.currentUserMessageId && part.messageID)
       state.preCurrentTurnMessageIds.add(part.messageID);
     switch (part.type) {
       case 'text': {
+        if (part.messageID) state.textPartsByMessageId.set(part.messageID, part);
         const parentRole = state.messageRoleById.get(part.messageID);
         if (parentRole === 'user') {
           if (this.userPartMatchesCurrentPrompt(state, part)) {
@@ -1963,8 +2098,13 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
           }
           break;
         }
-        // [MODE] identifies echoed user text when the provider omits its role.
-        if ((part.text ?? '').startsWith('[MODE]')) {
+        // Identify echoed user text before role metadata arrives, even without a [MODE] prefix.
+        if (
+          parentRole !== 'assistant' &&
+          ((part.text ?? '').startsWith('[MODE]') ||
+            (!state.currentUserMessageId &&
+              this.userPartMatchesCurrentPrompt(state, part)))
+        ) {
           if (this.userPartMatchesCurrentPrompt(state, part)) {
             this.markCurrentUserMessage(state, part.messageID);
           }

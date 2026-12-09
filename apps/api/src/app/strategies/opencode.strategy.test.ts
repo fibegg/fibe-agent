@@ -74,7 +74,12 @@ if (args[0] === 'serve') {
   let messageCounter = 0;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1:' + port);
-    record({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams.entries()) });
+    record({
+      method: req.method,
+      path: url.pathname,
+      connection: req.headers.connection,
+      query: Object.fromEntries(url.searchParams.entries()),
+    });
     if (req.method === 'GET' && url.pathname === '/global/health') {
       sendJson(res, 200, { healthy: true, version: 'fake' });
       return;
@@ -133,9 +138,10 @@ if (args[0] === 'serve') {
       }
       const body = await readBody(req);
       record({ type: 'message-body', sessionID: messageMatch[1], query: Object.fromEntries(url.searchParams.entries()), body });
-      const text = process.env.OPENCODE_FAKE_MESSAGE || 'fake app-server response';
-      const prompt = (body && body.parts && body.parts[0] && body.parts[0].text) || 'hello';
+      const rawMessage = process.env.OPENCODE_FAKE_MESSAGE || 'fake app-server response';
       const turnNumber = ++messageCounter;
+      const text = rawMessage === 'per-turn' ? 'reply-' + turnNumber : rawMessage;
+      const prompt = (body && body.parts && body.parts[0] && body.parts[0].text) || 'hello';
       const userMessageID = 'msg_user_' + turnNumber;
       const assistantMessageID = 'msg_assistant_' + turnNumber;
       const userPartID = 'prt_user_' + turnNumber;
@@ -196,9 +202,15 @@ if (args[0] === 'serve') {
         sendJson(res, 200, null);
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: messageMatch[1], role: 'user' } } });
-      sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: messageMatch[1], messageID: userMessageID, type: 'text', text: '[MODE]Casting...[/MODE]\\n' + prompt } } });
-      sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant' } } });
+      if (process.env.OPENCODE_FAKE_EVENT_ORDER === 'part-before-user-no-mode') {
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], parentID: userMessageID, role: 'assistant' } } });
+        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: messageMatch[1], messageID: userMessageID, type: 'text', text: prompt } } });
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: messageMatch[1], role: 'user' } } });
+      } else {
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: userMessageID, sessionID: messageMatch[1], role: 'user' } } });
+        sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: userPartID, sessionID: messageMatch[1], messageID: userMessageID, type: 'text', text: '[MODE]Casting...[/MODE]\\n' + prompt } } });
+        sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant' } } });
+      }
       if (body?.format) sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: messageMatch[1], role: 'assistant', structured: { answer: 'ok' } } } });
       sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: reasoningPartID, sessionID: messageMatch[1], messageID: assistantMessageID, type: 'reasoning', text: 'thinking' } } });
       const snapshotFirst = process.env.OPENCODE_FAKE_EVENT_ORDER === 'snapshot-first';
@@ -1636,6 +1648,31 @@ describe('OpencodeStrategy', () => {
     );
     expect(messageRequest?.body?.parts?.[0]?.text).toContain('adjust course');
     expect(messageRequest?.body?.parts?.[0]?.text).toContain('continue');
+  });
+
+  test('completes 6 reused turns without [MODE] when user part and assistant parentID arrive before user role and closes HTTP connections', async () => {
+    const { data, requests, pids } = appServerFixture();
+    process.env.OPENCODE_FAKE_EVENT_ORDER = 'part-before-user-no-mode';
+    process.env.OPENCODE_FAKE_MESSAGE = 'per-turn';
+    process.env.OPENCODE_APP_SERVER_TURN_TIMEOUT_MS = '500';
+    const strategy = makeStrategy(data);
+
+    for (let turn = 1; turn <= 6; turn++) {
+      const chunks: string[] = [];
+      await strategy.executePromptStreaming(
+        `Runtime matrix follow-up ${turn}. Reply with one concise sentence.`,
+        model,
+        (chunk) => chunks.push(chunk),
+      );
+      expect(chunks.join('')).toBe(`reply-${turn}`);
+    }
+
+    expect(pids()).toHaveLength(1);
+    const httpCalls = requests().filter((request) => Boolean(request.path));
+    expect(httpCalls.length).toBeGreaterThanOrEqual(13);
+    for (const call of httpCalls) {
+      expect((call as { connection?: string }).connection).toBe('close');
+    }
   });
 });
 

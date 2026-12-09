@@ -158,10 +158,12 @@ export class HttpAppServerProcess {
     }, timeoutMs);
     timeout.unref?.();
     const method = options.method ?? (options.body === undefined ? 'GET' : 'POST');
+    const headers: Record<string, string> = { Connection: 'close' };
+    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     try {
       const res = await fetch(this.url(path, options.query), {
         method,
-        headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: controller.signal,
       });
@@ -262,7 +264,12 @@ export class HttpAppServerProcess {
     timeout.unref?.();
 
     try {
-      return await fetch(url, { signal: controller.signal });
+      const res = await fetch(url, {
+        headers: { Connection: 'close' },
+        signal: controller.signal,
+      });
+      await res.body?.cancel?.().catch(() => undefined);
+      return res;
     } catch (err) {
       if (timedOut) {
         throw new Error(`health check request timed out after ${timeoutMs}ms`);

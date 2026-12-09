@@ -205,6 +205,7 @@ describe('HttpAppServerProcess', () => {
     const calls = fetchSpy.mock.calls;
     const last = calls[calls.length - 1] as [string, RequestInit];
     expect(last[1]?.method).toBe('GET');
+    expect(last[1]?.headers).toEqual({ Connection: 'close' });
   });
 
   test('json() performs POST when body is provided', async () => {
@@ -221,6 +222,10 @@ describe('HttpAppServerProcess', () => {
     const calls = fetchSpy.mock.calls;
     const last = calls[calls.length - 1] as [string, RequestInit];
     expect(last[1]?.method).toBe('POST');
+    expect(last[1]?.headers).toEqual({
+      Connection: 'close',
+      'Content-Type': 'application/json',
+    });
     expect(last[1]?.body as string).toContain('hi');
   });
 
