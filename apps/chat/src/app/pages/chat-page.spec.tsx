@@ -41,12 +41,19 @@ const { mockScrollToBottom, mockScrollToMessage } = vi.hoisted(() => ({
   mockScrollToMessage: vi.fn(),
 }));
 
+const providerUsageDefaults = vi.hoisted(() => ({
+  providerUsage: null,
+  refreshingProviderUsage: false,
+  refreshProviderUsage: vi.fn(),
+}));
+
 vi.mock('../chat/use-chat-websocket', () => ({
   useChatWebSocket: vi.fn().mockReturnValue({
     state: 'authenticated',
     errorMessage: null,
     authModal: { authUrl: null, deviceCode: null, isManualToken: false },
     sessionActivity: [],
+    ...providerUsageDefaults,
 
     send: vi.fn(),
     reconnect: vi.fn(),
@@ -378,6 +385,7 @@ describe('ChatPage', () => {
       sessionActivity: [],
       sessionCount: 1,
       anyProcessing: false,
+      ...providerUsageDefaults,
       send: vi.fn(),
       reconnect: vi.fn(),
       startAuth: vi.fn(),
@@ -609,6 +617,7 @@ describe('ChatPage', () => {
       sessionActivity: [],
       sessionCount: 1,
       anyProcessing: false,
+      ...providerUsageDefaults,
       send,
       reconnect: vi.fn(),
       startAuth: vi.fn(),
@@ -659,6 +668,7 @@ describe('ChatPage', () => {
       sessionActivity: [],
       sessionCount: 1,
       anyProcessing: false,
+      ...providerUsageDefaults,
       send,
       reconnect: vi.fn(),
       startAuth: vi.fn(),
@@ -758,6 +768,7 @@ describe('ChatPage', () => {
       sessionActivity: [],
       sessionCount: 1,
       anyProcessing: true,
+      ...providerUsageDefaults,
       send: vi.fn(),
       reconnect: vi.fn(),
       startAuth: vi.fn(),
@@ -799,6 +810,7 @@ describe('ChatPage', () => {
         sessionActivity: [],
         sessionCount: 1,
         anyProcessing: true,
+        ...providerUsageDefaults,
         send: vi.fn(),
         reconnect: vi.fn(),
         startAuth: vi.fn(),

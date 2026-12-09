@@ -436,17 +436,15 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
 
   async refreshProviderUsage(cached: ProviderUsageSnapshot | null): Promise<ProviderUsageSnapshot> {
     const credential = this.getAuthCredential();
-    const apiKey = this.isRawApiKey(credential);
+    if (this.isRawApiKey(credential)) {
+      return usageSnapshot('claude-code', 'api_key', { status: 'healthy' });
+    }
     const env: Record<string, string | undefined> = {};
     if (credential?.kind === 'oauth') env.CLAUDE_CODE_OAUTH_TOKEN = credential.value;
-    if (credential?.kind === 'api') {
-      env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
-      env[credential.envKey ?? 'ANTHROPIC_API_KEY'] = credential.value;
-    }
     const payload = await readUsageCommand(resolveClaude(), ['auth', 'status'], {
       env: this.getClaudeProcessEnv(env),
     }, 5000);
-    return claudeAuthUsage(payload, cached && applyWindowRollover(cached, Date.now()), apiKey);
+    return claudeAuthUsage(payload, cached && applyWindowRollover(cached, Date.now()));
   }
 
   private turnCost(total: unknown, state: StreamTurnState): number | null {

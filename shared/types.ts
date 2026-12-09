@@ -70,6 +70,7 @@ export interface ProviderUsageBalance {
   topped_up: number | null;
   unlimited: boolean;
   is_free_tier: boolean;
+  is_available?: boolean;
   resets_at: string | null;
 }
 

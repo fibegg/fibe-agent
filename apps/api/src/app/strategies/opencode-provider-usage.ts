@@ -4,6 +4,7 @@ import {
   balanceDefaults,
   isoDate,
   nonnegative,
+  normalizeUsage,
   sessionUsage,
   usageSnapshot,
 } from '../provider-usage/provider-usage.snapshot';
@@ -16,7 +17,8 @@ async function balanceRequest(
     const response = await fetch(url, {
       method: 'GET',
       redirect: 'error',
-      signal: AbortSignal.timeout(5000),
+      // Allow the refresh to publish a partial result before its deadline.
+      signal: AbortSignal.timeout(4500),
       headers: { Authorization: `Bearer ${key}` },
     });
     if (!response.ok) {
@@ -46,12 +48,6 @@ export async function refreshOpenRouterUsage(
     balanceRequest('https://openrouter.ai/api/v1/key', key),
     balanceRequest('https://openrouter.ai/api/v1/credits', key),
   ]);
-  if (keyResult.status === 401 || keyResult.status === 403) {
-    return usageSnapshot('opencode', 'api_key', {
-      subprovider: 'openrouter',
-      status: 'auth_required',
-    });
-  }
   const limits = asRecord(asRecord(keyResult.body).data);
   const credits = asRecord(asRecord(creditsResult.body).data);
   const limit = nonnegative(limits.limit);
@@ -62,19 +58,27 @@ export async function refreshOpenRouterUsage(
     totalCredits !== null && totalUsage !== null
       ? Math.max(0, totalCredits - totalUsage)
       : null;
-  const unlimited = limits.limit === null;
-  const keyRemaining =
-    nonnegative(limits.limit_remaining) ??
-    (limit !== null && used !== null ? Math.max(0, limit - used) : null);
-  const remaining = unlimited
+  const uncapped = limits.limit === null;
+  const keyRemaining = uncapped
     ? null
-    : keyRemaining === null
+    : (nonnegative(limits.limit_remaining) ??
+      (limit !== null && used !== null ? Math.max(0, limit - used) : null));
+  const remaining =
+    keyRemaining === null
       ? wallet
       : wallet === null
         ? keyRemaining
         : Math.min(keyRemaining, wallet);
-  if (!unlimited && remaining === null) return null;
-  return usageSnapshot('opencode', 'api_key', {
+  const unlimited = uncapped && wallet === null;
+  if (!unlimited && remaining === null) {
+    return keyResult.status === 401 || keyResult.status === 403
+      ? usageSnapshot('opencode', 'api_key', {
+          subprovider: 'openrouter',
+          status: 'auth_required',
+        })
+      : null;
+  }
+  const snapshot = usageSnapshot('opencode', 'api_key', {
     subprovider: 'openrouter',
     kind: 'prepaid_balance',
     balance: {
@@ -87,6 +91,7 @@ export async function refreshOpenRouterUsage(
       resets_at: isoDate(limits.resets_at ?? limits.limit_reset_at),
     },
   });
+  return normalizeUsage(snapshot);
 }
 
 export async function refreshDeepseekUsage(
@@ -102,8 +107,8 @@ export async function refreshDeepseekUsage(
       status: 'auth_required',
     });
   }
-  const balances = asRecord(result.body).balance_infos;
-  if (!Array.isArray(balances)) return null;
+  const { balance_infos, is_available } = asRecord(result.body);
+  const balances = Array.isArray(balance_infos) ? balance_infos : [];
   const supported = balances.map(asRecord).flatMap((entry) => {
     const remaining = nonnegative(entry.total_balance);
     if (
@@ -118,6 +123,7 @@ export async function refreshDeepseekUsage(
         remaining,
         granted: nonnegative(entry.granted_balance),
         topped_up: nonnegative(entry.topped_up_balance),
+        ...(typeof is_available === 'boolean' ? { is_available } : {}),
       },
     ];
   });
@@ -127,11 +133,12 @@ export async function refreshDeepseekUsage(
       Number(b.remaining > 0) - Number(a.remaining > 0) ||
       Number(b.currency === 'USD') - Number(a.currency === 'USD'),
   )[0];
-  return balance
-    ? usageSnapshot('opencode', 'api_key', {
-        subprovider: 'deepseek',
-        kind: 'prepaid_balance',
-        balance,
-      })
-    : null;
+  if (!balance && is_available !== false) return null;
+  const snapshot = usageSnapshot('opencode', 'api_key', {
+    subprovider: 'deepseek',
+    kind: balance ? 'prepaid_balance' : 'status_only',
+    status: is_available === false ? 'exhausted' : 'unknown',
+    balance: balance ?? null,
+  });
+  return normalizeUsage(snapshot);
 }

@@ -5,8 +5,10 @@ import {
   expect,
   jest,
   mock,
+  spyOn,
   test,
 } from 'bun:test';
+import { Logger } from '@nestjs/common';
 import {
   mkdtempSync,
   readFileSync,
@@ -229,6 +231,60 @@ describe('ProviderUsageService', () => {
     expect(refreshProviderUsage).toHaveBeenCalledTimes(3);
   });
 
+  test('returns cached usage after five seconds and ignores a late balance result', async () => {
+    let finish!: (value: ProviderUsageSnapshot) => void;
+    refreshProviderUsage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    service.recordPassiveUpdate(
+      subscription(usageWindow(300, 30, reset(60_000))),
+    );
+    const first = service.refresh();
+    const completed = mock();
+    void first.then(completed);
+    await Promise.resolve();
+    jest.advanceTimersByTime(4999);
+    await Promise.resolve();
+    expect(completed).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    const cached = await first;
+    expect(cached?.windows[0].remaining_percent).toBe(70);
+    finish(subscription(usageWindow(300, 90, reset(60_000))));
+    await Promise.resolve();
+    expect(service.getSnapshot()).toBe(cached);
+
+    refreshProviderUsage.mockImplementation(async () =>
+      subscription(usageWindow(300, 10, reset(60_000))),
+    );
+    expect(
+      (await service.refresh({ force: true }))?.windows[0].remaining_percent,
+    ).toBe(90);
+  });
+
+  test('keeps refresh failures out of the logger, snapshot and cache', async () => {
+    const warn = spyOn(Logger.prototype, 'warn');
+    const error = spyOn(Logger.prototype, 'error');
+    const key = 'fixture-opaque-api-key';
+    const privateText = `Authorization: Bearer ${key}`;
+    refreshProviderUsage.mockImplementation(async () => {
+      throw new Error(privateText);
+    });
+    try {
+      expect(await service.refresh()).toBeNull();
+      expect(readFileSync(join(directory, 'provider-usage.json'), 'utf8')).toBe(
+        'null',
+      );
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   test('keeps new passive accounting when refresh resolves and rejects old credentials after clear', async () => {
     let finish!: (value: ProviderUsageSnapshot) => void;
     refreshProviderUsage.mockImplementation(
@@ -292,16 +348,16 @@ describe('ProviderUsageService', () => {
 
   test('stores fixed quota reasons and recovers after a successful turn', () => {
     service.recordQuotaFailure(
-      'HTTP 429 insufficient_quota fixture-sensitive-details',
+      'HTTP 429 insufficient_quota Authorization: Bearer fixture-sensitive-details',
     );
     expect(service.getSnapshot()).toMatchObject({
       source: 'quota_failure',
       status: 'exhausted',
       quota_error: 'quota exhausted',
     });
-    expect(
-      readFileSync(join(directory, 'provider-usage.json'), 'utf8'),
-    ).not.toContain('fixture-sensitive-details');
+    const stored = readFileSync(join(directory, 'provider-usage.json'), 'utf8');
+    expect(stored).not.toContain('Authorization');
+    expect(stored).not.toContain('fixture-sensitive-details');
     service.recordPassiveUpdate(
       usageSnapshot('claude-code', 'api_key', {
         status: 'healthy',

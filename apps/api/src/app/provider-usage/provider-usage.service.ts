@@ -41,6 +41,7 @@ function snapshotDigest(snapshot: ProviderUsageSnapshot | null): string {
 }
 
 const REFRESH_COOLDOWN_MS = 15_000;
+const REFRESH_TIMEOUT_MS = 5_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 type Listener = (snapshot: ProviderUsageSnapshot | null) => void;
@@ -308,14 +309,21 @@ export class ProviderUsageService implements OnModuleDestroy {
       return Promise.resolve(cached);
     const generation = this.generation;
     this.lastRefreshAt = Date.now();
+    let timer: ReturnType<typeof setTimeout>;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), REFRESH_TIMEOUT_MS);
+    });
     const pending = Promise.resolve()
       .then(async () => {
         if (generation !== this.getGeneration()) return this.getSnapshot();
         const strategy = this.strategies.resolveStrategy();
-        const update = await strategy.refreshProviderUsage?.(cached, {
-          notBeforeMs: this.notBeforeMs,
-          model: this.modelStore?.get(),
-        });
+        const update = await Promise.race([
+          strategy.refreshProviderUsage?.(cached, {
+            notBeforeMs: this.notBeforeMs,
+            model: this.modelStore?.get(),
+          }),
+          timedOut,
+        ]);
         if (generation !== this.getGeneration() || !update)
           return this.getSnapshot();
         const latest = this.getSnapshot();
@@ -362,6 +370,7 @@ export class ProviderUsageService implements OnModuleDestroy {
       })
       .catch(() => this.getSnapshot())
       .finally(() => {
+        clearTimeout(timer);
         if (this.inFlight === pending) this.inFlight = null;
       });
     this.inFlight = pending;

@@ -17,7 +17,9 @@ import {
   balanceDefaults,
   epochSeconds,
   nonnegative,
+  normalizeUsage,
   numeric,
+  rolloverUsageWindow,
   sessionUsage,
   usageSnapshot,
   usageWindow,
@@ -78,6 +80,7 @@ export function codexRateLimits(
   const buckets = asRecord(root.rateLimitsByLimitId);
   const limits = asRecord(buckets.codex ?? root.rateLimits ?? value);
   const windows = new Map<ProviderUsageWindow['id'], ProviderUsageWindow>();
+  const nowMs = Date.now();
   for (const raw of [limits.primary, limits.secondary]) {
     const window = asRecord(raw);
     const minutes = numeric(window.windowDurationMins ?? window.window_minutes);
@@ -91,15 +94,22 @@ export function codexRateLimits(
           : minutes >= 9000 && minutes <= 11520
             ? 'seven_day'
             : undefined;
-    const parsed = usageWindow(
+    const candidate = usageWindow(
       minutes,
       used,
       epochSeconds(window.resetsAt ?? window.resets_at),
       undefined,
       id,
     );
+    const parsed = rolloverUsageWindow(candidate, nowMs);
     const previous = windows.get(parsed.id);
-    if (!previous || parsed.remaining_percent < previous.remaining_percent)
+    if (
+      !previous ||
+      parsed.remaining_percent < previous.remaining_percent ||
+      (parsed.remaining_percent === previous.remaining_percent &&
+        previous.resets_at === null &&
+        parsed.resets_at !== null)
+    )
       windows.set(parsed.id, parsed);
   }
   const credits = asRecord(limits.credits);
@@ -117,7 +127,7 @@ export function codexRateLimits(
       : null;
   const plan =
     planLabel(accountPlan) ?? planLabel(limits.planType ?? limits.plan_type);
-  return usageSnapshot('openai-codex', 'oauth', {
+  const snapshot = usageSnapshot('openai-codex', 'oauth', {
     kind:
       windows.size || plan
         ? 'subscription'
@@ -128,6 +138,7 @@ export function codexRateLimits(
     balance,
     windows: [...windows.values()],
   });
+  return normalizeUsage(snapshot);
 }
 
 interface CodexRollout {

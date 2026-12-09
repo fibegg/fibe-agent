@@ -208,9 +208,9 @@ export function normalizeUsage(
           : 'healthy';
       }
     } else if (snapshot.kind === 'prepaid_balance' && snapshot.balance) {
-      const { unlimited, remaining, limit } = snapshot.balance;
-      status = 'healthy';
-      if (!unlimited && remaining !== null) {
+      const { unlimited, remaining, limit, is_available } = snapshot.balance;
+      status = is_available === false ? 'exhausted' : 'healthy';
+      if (status === 'healthy' && !unlimited && remaining !== null) {
         if (remaining <= 0) status = 'exhausted';
         else if (
           (limit !== null && limit > 0 && remaining / limit <= 0.15) ||
@@ -223,22 +223,30 @@ export function normalizeUsage(
   return { ...snapshot, primary_window_id: primary?.id ?? null, status };
 }
 
+export function rolloverUsageWindow(
+  window: ProviderUsageWindow,
+  nowMs: number,
+): ProviderUsageWindow {
+  if (window.resets_at === null || !(Date.parse(window.resets_at) <= nowMs))
+    return window;
+  return {
+    ...window,
+    used_percent: 0,
+    remaining_percent: 100,
+    status: 'allowed',
+    resets_at: null,
+  };
+}
+
 export function applyWindowRollover(
   snapshot: ProviderUsageSnapshot,
   nowMs: number,
 ): ProviderUsageSnapshot {
   let rolledOver = 0;
   const windows = snapshot.windows.map((window): ProviderUsageWindow => {
-    if (window.resets_at === null || !(Date.parse(window.resets_at) <= nowMs))
-      return window;
-    rolledOver += 1;
-    return {
-      ...window,
-      used_percent: 0,
-      remaining_percent: 100,
-      status: 'allowed',
-      resets_at: null,
-    };
+    const updated = rolloverUsageWindow(window, nowMs);
+    if (updated !== window) rolledOver += 1;
+    return updated;
   });
   const allReset =
     rolledOver > 0 &&

@@ -1,5 +1,6 @@
 import type { ProviderUsageSnapshot, ProviderUsageWindow } from '@shared/types';
 import {
+  applyWindowRollover,
   asRecord,
   epochSeconds,
   numeric,
@@ -41,18 +42,18 @@ export function claudeRateLimits(value: unknown): ProviderUsageSnapshot | null {
     typeof limits.overageInUse !== 'boolean'
   )
     return null;
-  return usageSnapshot('claude-code', 'oauth', {
+  const snapshot = usageSnapshot('claude-code', 'oauth', {
     kind: 'subscription',
     windows,
     overage_status: overageStatus,
     using_overage: usingOverage,
   });
+  return applyWindowRollover(snapshot, Date.now());
 }
 
 export function claudeAuthUsage(
   payload: unknown,
   cached: ProviderUsageSnapshot | null,
-  apiKey: boolean,
 ): ProviderUsageSnapshot {
   const status = asRecord(payload);
   const plan =
@@ -66,8 +67,6 @@ export function claudeAuthUsage(
     team: 'Claude Team',
     enterprise: 'Claude Enterprise',
   };
-  if (apiKey)
-    return usageSnapshot('claude-code', 'api_key', { status: 'healthy' });
   if (
     ['api_key', 'apikey', 'api-key', 'console'].includes(
       String(status.authMethod).toLowerCase(),

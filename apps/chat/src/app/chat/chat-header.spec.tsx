@@ -58,6 +58,45 @@ describe('ChatHeader', () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['deepseek', 'CNY', 4.2, false, 'CN¥4.20', 'Limit reached'],
+    ['openrouter', 'USD', 0, false, '$0.00', 'Limit reached'],
+    ['openrouter', 'USD', null, true, 'Unlimited', 'Available'],
+  ] as const)(
+    'shows the %s wallet with currency %s and remaining %s',
+    (subprovider, currency, remaining, unlimited, label, statusLabel) => {
+      const providerUsage: ProviderUsageSnapshot = {
+        schema_version: 1,
+        kind: 'prepaid_balance',
+        provider: 'opencode',
+        subprovider,
+        auth_mode: 'api_key',
+        plan_label: null,
+        status: unlimited ? 'healthy' : 'exhausted',
+        primary_window_id: null,
+        windows: [],
+        overage_status: null,
+        using_overage: false,
+        balance: {
+          currency, remaining, limit: null, used: null, granted: null,
+          topped_up: null, unlimited, is_free_tier: false, resets_at: null,
+        },
+        session_usage: null,
+        quota_error: null,
+        source: 'manual_refresh',
+        observed_at: '2026-12-09T15:10:12.000Z',
+        refreshable: true,
+      };
+      render(<ChatHeader {...DEFAULT_PROPS} providerUsage={providerUsage} />);
+      const trigger = screen.getByLabelText(`Provider usage · ${label}`);
+      const details = trigger.closest('details');
+      expect(details).not.toBeNull();
+      if (details) details.open = true;
+      expect(screen.getByText(`Balance: ${label}`)).toBeTruthy();
+      expect(screen.getByText(statusLabel)).toBeTruthy();
+    },
+  );
+
   it('shows agent provider label as heading when agentName is not provided', () => {
     render(<ChatHeader {...DEFAULT_PROPS} agentProviderLabel="Claude" />);
     expect(screen.getByText('Claude')).toBeTruthy();

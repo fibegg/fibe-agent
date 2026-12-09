@@ -568,7 +568,10 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   ): Promise<ProviderUsageSnapshot> {
     const selected = model ? parseOpencodeModel(this.resolveModelForApi(model))?.providerID : null;
     const { id, key, oauth, baseUrl } = this.usageProvider(selected ?? cached?.subprovider ?? undefined);
-    const base = usageSnapshot('opencode', key ? 'api_key' : oauth ? 'oauth' : 'unknown', { subprovider: id });
+    const base = usageSnapshot('opencode', key ? 'api_key' : oauth ? 'oauth' : 'unknown', {
+      subprovider: id,
+      status: key ? 'healthy' : 'unknown',
+    });
     if (!key || (id !== 'openrouter' && id !== 'deepseek')) return base;
 
     const vendor = id === 'openrouter' ? 'https://openrouter.ai' : 'https://api.deepseek.com';
@@ -580,7 +583,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       }
     }
     const balance = id === 'openrouter' ? await refreshOpenRouterUsage(key) : await refreshDeepseekUsage(key);
-    return balance ?? (cached?.subprovider === id ? cached : null) ?? { ...base, kind: 'status_only' };
+    return balance ?? (cached?.subprovider === id ? cached : null) ?? { ...base, kind: 'status_only', status: 'unknown' };
   }
 
   /** Reads the API key saved through the auth modal. */

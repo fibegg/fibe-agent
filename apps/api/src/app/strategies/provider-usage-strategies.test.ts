@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  mock,
+  spyOn,
+  test,
+} from 'bun:test';
 import {
   mkdirSync,
   mkdtempSync,
@@ -54,6 +63,7 @@ describe('provider usage adapter contracts', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     globalThis.fetch = originalFetch;
     for (const key of Object.keys(process.env))
       if (!(key in env)) delete process.env[key];
@@ -127,12 +137,54 @@ describe('provider usage adapter contracts', () => {
       'auth',
       'status',
     ]);
+    rmSync(requests);
     process.env.ANTHROPIC_API_KEY = 'fixture-anthropic-key';
     expect(await strategy.refreshProviderUsage(cached)).toMatchObject({
       kind: 'api_key_usage',
       auth_mode: 'api_key',
+      status: 'healthy',
       windows: [],
       balance: null,
+    });
+    expect(() => readFileSync(requests)).toThrow();
+  });
+
+  test('Claude resets 95% utilization at the exact boundary and keeps the live weekly window', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date(reset));
+    const snapshot = claudeRateLimits({
+      unifiedWindows: {
+        five_hour: {
+          utilization: 0.95,
+          resetsAt: future,
+          status: 'allowed_warning',
+        },
+        seven_day: { utilization: 0.25, resetsAt: future + 1 },
+      },
+    });
+    expect(snapshot).toMatchObject({
+      primary_window_id: 'seven_day',
+      status: 'healthy',
+      windows: [
+        {
+          id: 'five_hour',
+          used_percent: 0,
+          remaining_percent: 100,
+          resets_at: null,
+          status: 'allowed',
+        },
+        { id: 'seven_day', used_percent: 25, remaining_percent: 75 },
+      ],
+    });
+    expect(
+      claudeRateLimits({
+        rateLimitType: 'seven_day',
+        status: 'rejected',
+        resetsAt: future - 1,
+      }),
+    ).toMatchObject({
+      status: 'healthy',
+      windows: [{ remaining_percent: 100, status: 'allowed' }],
     });
   });
 
@@ -175,6 +227,66 @@ describe('provider usage adapter contracts', () => {
       codexRateLimits({ primary: { window_minutes: 360, used_percent: 150 } })
         .windows[0],
     ).toMatchObject({ id: 'five_hour', used_percent: 100 });
+  });
+
+  test('Codex rolls over a past 5h window and clamps the current weekly window', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date(reset));
+    expect(
+      codexRateLimits({
+        rateLimitsByLimitId: {
+          codex: {
+            primary: {
+              windowDurationMins: 300,
+              usedPercent: 95,
+              resetsAt: future - 1,
+            },
+            secondary: {
+              windowDurationMins: 10080,
+              usedPercent: 101,
+              resetsAt: future + 1,
+            },
+          },
+        },
+      }),
+    ).toMatchObject({
+      primary_window_id: 'seven_day',
+      status: 'exhausted',
+      windows: [
+        {
+          id: 'five_hour',
+          used_percent: 0,
+          remaining_percent: 100,
+          resets_at: null,
+        },
+        {
+          id: 'seven_day',
+          used_percent: 100,
+          remaining_percent: 0,
+          status: 'rejected',
+        },
+      ],
+    });
+    expect(
+      codexRateLimits({
+        primary: { window_minutes: 300, used_percent: 95, resets_at: future },
+        secondary: {
+          window_minutes: 360,
+          used_percent: -1,
+          resets_at: future + 1,
+        },
+      }),
+    ).toMatchObject({
+      status: 'healthy',
+      windows: [
+        {
+          id: 'five_hour',
+          used_percent: 0,
+          remaining_percent: 100,
+          resets_at: new Date((future + 1) * 1000).toISOString(),
+        },
+      ],
+    });
   });
 
   function rolloutFile(
@@ -303,12 +415,48 @@ describe('provider usage adapter contracts', () => {
     ]);
   });
 
-  test('OpenRouter represents an uncapped free-tier key and uses available credits for a capped key', async () => {
+  test('OpenRouter can use the capped key when reading the wallet body times out', async () => {
+    process.env.OPENROUTER_API_KEY = 'fixture-openrouter-key';
+    const controller = new AbortController();
+    const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(
+      controller.signal,
+    );
+    try {
+      globalThis.fetch = mock(async (url: string, { signal }: RequestInit) => {
+        if (url.endsWith('/key'))
+          return Response.json({ data: { limit: 10, usage: 8 } });
+        return {
+          ok: true,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              signal?.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+              controller.abort();
+            }),
+        };
+      }) as unknown as typeof fetch;
+      const snapshot = await new OpencodeStrategy().refreshProviderUsage(null);
+      expect(timeout).toHaveBeenCalledTimes(2);
+      expect(timeout).toHaveBeenCalledWith(4500);
+      expect(snapshot.balance).toMatchObject({
+        remaining: 2,
+        unlimited: false,
+      });
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  test('OpenRouter displays prepaid funds for uncapped keys and keeps the free-tier flag', async () => {
     process.env.OPENROUTER_API_KEY = 'fixture-openrouter-key';
     let limit: number | null = null;
+    let walletUsage = 19;
     globalThis.fetch = mock(async (url: string) =>
       url.endsWith('credits')
-        ? Response.json({ data: { total_credits: 20, total_usage: 19 } })
+        ? Response.json({
+            data: { total_credits: 20, total_usage: walletUsage },
+          })
         : Response.json({
             data: {
               limit,
@@ -320,15 +468,61 @@ describe('provider usage adapter contracts', () => {
     const strategy = new OpencodeStrategy();
     expect((await strategy.refreshProviderUsage(null)).balance).toMatchObject({
       is_free_tier: true,
-      unlimited: true,
-      remaining: null,
+      unlimited: false,
+      limit: null,
+      remaining: 1,
+    });
+    walletUsage = 20;
+    expect(await strategy.refreshProviderUsage(null)).toMatchObject({
+      status: 'exhausted',
+      balance: { unlimited: false, remaining: 0 },
     });
     limit = 10;
+    walletUsage = 19;
     expect((await strategy.refreshProviderUsage(null)).balance).toMatchObject({
       unlimited: false,
       remaining: 1,
     });
   });
+
+  test.each([
+    [
+      { limit: null, usage: 8, limit_remaining: null },
+      null,
+      { unlimited: true, remaining: null },
+    ],
+    [{ limit: 10, usage: 8 }, null, { limit: 10, used: 8, remaining: 2 }],
+    [{ limit: 10, usage: 12 }, null, { limit: 10, used: 12, remaining: 0 }],
+    [
+      null,
+      { total_credits: 10, total_usage: 4 },
+      { unlimited: false, remaining: 6 },
+    ],
+    [
+      { limit: 'Infinity', usage: 'NaN' },
+      { total_credits: 10, total_usage: 4 },
+      { limit: null, used: 4, remaining: 6 },
+    ],
+    [
+      { limit: 'NaN', usage: 'Infinity', limit_remaining: 'Infinity' },
+      { total_credits: 'Infinity', total_usage: 'NaN' },
+      null,
+    ],
+  ])(
+    'OpenRouter normalizes key %j and wallet %j',
+    async (key, credits, balance) => {
+      process.env.OPENROUTER_API_KEY = 'fixture-openrouter-key';
+      globalThis.fetch = mock(async (url: string) => {
+        const data = url.endsWith('/key') ? key : credits;
+        return data
+          ? Response.json({ data })
+          : new Response(null, { status: 403 });
+      }) as unknown as typeof fetch;
+      const snapshot = await new OpencodeStrategy().refreshProviderUsage(null);
+      if (balance) expect(snapshot.balance).toMatchObject(balance);
+      else expect(snapshot.balance).toBeNull();
+    },
+  );
 
   test('OpenCode refresh selects the configured model and keeps custom endpoint credentials local', async () => {
     process.env.ANTHROPIC_API_KEY = 'fixture-anthropic-key';
@@ -356,6 +550,7 @@ describe('provider usage adapter contracts', () => {
       subprovider: 'deepseek',
       kind: 'api_key_usage',
       balance: null,
+      status: 'healthy',
     });
     expect(probe).toHaveBeenCalledTimes(1);
   });
@@ -393,6 +588,52 @@ describe('provider usage adapter contracts', () => {
   });
 
   test.each([
+    [false, [{ currency: 'CNY', total_balance: '4.20' }], 'CNY', 4.2],
+    [true, [{ currency: 'USD', total_balance: '0' }], 'USD', 0],
+    [false, [], null, null],
+  ] as const)(
+    'DeepSeek reports exhausted for availability %s and balances %j',
+    async (is_available, balance_infos, currency, remaining) => {
+      process.env.DEEPSEEK_API_KEY = 'fixture-deepseek-key';
+      globalThis.fetch = mock(async () =>
+        Response.json({ is_available, balance_infos }),
+      ) as unknown as typeof fetch;
+      const snapshot = await new OpencodeStrategy().refreshProviderUsage(null);
+      expect(snapshot.status).toBe('exhausted');
+      if (currency)
+        expect(snapshot.balance).toMatchObject({
+          currency,
+          remaining,
+          is_available,
+        });
+      else expect(snapshot.balance).toBeNull();
+    },
+  );
+
+  test('wallet probes discard errors and response text containing credentials', async () => {
+    const key = 'fixture-opaque-deepseek-key';
+    const privateText = `Authorization: Bearer ${key}`;
+    process.env.DEEPSEEK_API_KEY = key;
+    const probe = mock(async () => new Response(privateText, { status: 401 }));
+    globalThis.fetch = probe as unknown as typeof fetch;
+    const strategy = new OpencodeStrategy();
+    const rejected = await strategy.refreshProviderUsage(null);
+    expect(rejected).toMatchObject({
+      status: 'auth_required',
+      quota_error: null,
+    });
+    probe.mockImplementation(async () => {
+      throw new Error(privateText);
+    });
+    const failed = await strategy.refreshProviderUsage(null);
+    expect(failed).toMatchObject({ status: 'unknown', quota_error: null });
+    for (const result of [rejected, failed]) {
+      expect(JSON.stringify(result)).not.toContain('Authorization');
+      expect(JSON.stringify(result)).not.toContain(key);
+    }
+  });
+
+  test.each([
     'anthropic',
     'openai',
     'gemini',
@@ -414,6 +655,7 @@ describe('provider usage adapter contracts', () => {
         subprovider: provider,
         kind: 'api_key_usage',
         balance: null,
+        status: 'healthy',
       });
       expect(probe).not.toHaveBeenCalled();
     },
