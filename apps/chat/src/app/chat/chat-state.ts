@@ -1,4 +1,4 @@
-import type { AttachmentMetadata, PendingPrompt, StoredActivityEntry } from '@shared/types';
+import type { AttachmentMetadata, PendingPrompt, ProviderUsageSnapshot, StoredActivityEntry } from '@shared/types';
 import { isProviderAuthFailureMessage } from '@shared/provider-auth-errors';
 import { translate, type TranslationKey } from '../i18n';
 
@@ -129,6 +129,7 @@ export interface ServerMessage {
   entry?: StoredActivityEntry;
   count?: number;
   usage?: { inputTokens: number; outputTokens: number };
+  providerUsage?: ProviderUsageSnapshot | null;
   questionId?: string;
   promptId?: string;
   pendingPrompts?: PendingPrompt[];

@@ -47,6 +47,43 @@ describe('useChatWebSocket', () => {
     expect(result.current.errorMessage).toBeNull();
   });
 
+  it('refreshes provider usage on the socket and forwards snapshots and clears to the Bridge origin', () => {
+    const socket: { onmessage?: (event: MessageEvent) => void } = {};
+    const send = vi.fn();
+    const bridge = vi.fn();
+    vi.stubGlobal('parent', { postMessage: bridge });
+    const referrer = vi.spyOn(document, 'referrer', 'get').mockReturnValue('https://bridge.example/work');
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      close = vi.fn();
+      send = send;
+      set onmessage(handler: (event: MessageEvent) => void) { socket.onmessage = handler; }
+    });
+    try {
+      const wrapper = ({ children }: { children: React.ReactNode }) => <MemoryRouter>{children}</MemoryRouter>;
+      const { result } = renderHook(() => useChatWebSocket(), { wrapper });
+      act(() => result.current.refreshProviderUsage());
+      expect(send).toHaveBeenCalledWith(JSON.stringify({ action: 'refresh_provider_usage' }));
+      expect(result.current.refreshingProviderUsage).toBe(true);
+      const providerUsage = { schema_version: 1, provider: 'claude-code' };
+      const emit = (value: typeof providerUsage | null) => act(() => socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({ type: 'provider_usage_updated', providerUsage: value }),
+      })));
+      emit(providerUsage);
+      expect(result.current.providerUsage).toEqual(providerUsage);
+      expect(result.current.refreshingProviderUsage).toBe(false);
+      expect(bridge).toHaveBeenCalledWith({ type: 'fibe_provider_usage_updated', providerUsage }, 'https://bridge.example');
+      emit(null);
+      expect(result.current.providerUsage).toBeNull();
+      expect(bridge).toHaveBeenLastCalledWith({
+        type: 'fibe_provider_usage_updated', providerUsage: null,
+      }, 'https://bridge.example');
+    } finally {
+      referrer.mockRestore();
+    }
+  });
+
   it('returns state, send, reconnect, interruptAgent, and other expected fields', () => {
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <MemoryRouter>{children}</MemoryRouter>

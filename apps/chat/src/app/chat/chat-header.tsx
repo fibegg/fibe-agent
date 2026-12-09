@@ -1,3 +1,5 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
+import { ProviderUsagePill } from './provider-usage-pill';
 import { useMemo } from 'react';
 import {
   Brain,
@@ -54,6 +56,9 @@ export interface ChatHeaderProps {
     completed: number;
     processing: number;
   };
+  providerUsage?: ProviderUsageSnapshot | null;
+  refreshingProviderUsage?: boolean;
+  onRefreshProviderUsage?: () => void;
   sessionTokenUsage?: { inputTokens: number; outputTokens: number } | null;
   mobileBrainClasses: { brain: string; accent: string };
   statusClass: string;
@@ -131,6 +136,9 @@ export function ChatHeader({
   sessionTimeMs,
   mobileSessionStats,
   sessionTokenUsage = null,
+  providerUsage,
+  refreshingProviderUsage,
+  onRefreshProviderUsage,
   mobileBrainClasses,
   statusClass,
   searchQuery,
@@ -231,6 +239,13 @@ export function ChatHeader({
       </span>
     ) : null;
 
+  const showUsage = providerUsage || (onRefreshProviderUsage && agentProvider && agentProvider !== 'mock' &&
+    (state === CHAT_STATES.AUTHENTICATED || state === CHAT_STATES.AWAITING_RESPONSE));
+  const usagePill = showUsage ? (
+    <ProviderUsagePill snapshot={providerUsage ?? null} refreshing={refreshingProviderUsage}
+      onRefresh={onRefreshProviderUsage} />
+  ) : null;
+
   if (compactMode) {
     return (
       <header
@@ -309,6 +324,7 @@ export function ChatHeader({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {usagePill}
             {canShowReconnect && (
               <button
                 type="button"
@@ -395,7 +411,7 @@ export function ChatHeader({
 
   return (
     <header
-      className="border-b border-border bg-[var(--pwa-safe-area-bg)] shrink-0 px-4 pb-3"
+      className="relative z-30 border-b border-border bg-[var(--pwa-safe-area-bg)] shrink-0 px-4 pb-3"
       style={{
         minHeight: PANEL_HEADER_MIN_HEIGHT_PX,
         paddingTop: 'max(0.75rem, var(--sat))',
@@ -474,6 +490,7 @@ export function ChatHeader({
 
         {/* Right: actions */}
         <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+          {usagePill}
           {isMobile && (
             <p
               className="text-xs sm:text-sm font-medium tabular-nums leading-none flex items-center gap-0.5 flex-wrap shrink-0 mr-2"

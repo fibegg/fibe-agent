@@ -1,6 +1,23 @@
 import type { TranslationKey } from './en';
 
 export const uk: Record<TranslationKey, string> = {
+  'usage.title': 'Використання провайдера',
+  'usage.refresh': 'Оновити дані про використання',
+  'usage.status.healthy': 'Доступно',
+  'usage.status.warning': 'Ліміт майже вичерпано',
+  'usage.status.exhausted': 'Ліміт вичерпано',
+  'usage.status.auth_required': 'Потрібно увійти',
+  'usage.status.unknown': 'Дані про використання недоступні',
+  'usage.tokenCount': 'Токени: {count}',
+  'usage.unlimited': 'Без обмежень',
+  'usage.remaining': 'Залишилось {value}',
+  'usage.resets': 'Оновлення ліміту: {time}',
+  'usage.balance': 'Баланс: {value}',
+  'usage.freeTier': 'Безкоштовний тариф',
+  'usage.input': 'Вхідні токени',
+  'usage.output': 'Вихідні токени',
+  'usage.cached': 'Кешовані вхідні токени',
+  'usage.estimatedCost': 'Орієнтовна вартість',
   'common.loading': 'Завантаження…',
   'common.close': 'Закрити',
   'common.expand': 'Розгорнути',

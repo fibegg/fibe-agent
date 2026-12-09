@@ -1,3 +1,4 @@
+import type { ProviderUsageSnapshot } from '@shared/types';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -35,6 +36,28 @@ const DEFAULT_PROPS = {
 };
 
 describe('ChatHeader', () => {
+  it.each([false, true])('shows provider quota and refresh in the header with compact mode %s', (simplicateMode) => {
+    const providerUsage: ProviderUsageSnapshot = {
+      schema_version: 1, kind: 'subscription', provider: 'claude-code', subprovider: null,
+      auth_mode: 'oauth', plan_label: 'Claude Max', status: 'warning', primary_window_id: 'seven_day',
+      windows: [{ id: 'seven_day', label: '7d', window_seconds: 604800, used_percent: 85,
+        remaining_percent: 15, resets_at: null, status: 'allowed_warning' }],
+      overage_status: null, using_overage: false, balance: null, session_usage: null,
+      quota_error: null, source: 'passive_turn', observed_at: '2026-12-09T15:10:12.000Z', refreshable: true,
+    };
+    const refresh = vi.fn();
+    render(<ChatHeader {...DEFAULT_PROPS} simplicateMode={simplicateMode} providerUsage={providerUsage}
+      onRefreshProviderUsage={refresh} />);
+    const trigger = screen.getByLabelText('Provider usage · 7d 15%');
+    const details = trigger.closest('details');
+    expect(details).not.toBeNull();
+    if (details) details.open = true;
+    expect(screen.getByText('Claude Max')).toBeTruthy();
+    expect(screen.getByText('15% left')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh provider usage' }));
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it('shows agent provider label as heading when agentName is not provided', () => {
     render(<ChatHeader {...DEFAULT_PROPS} agentProviderLabel="Claude" />);
     expect(screen.getByText('Claude')).toBeTruthy();

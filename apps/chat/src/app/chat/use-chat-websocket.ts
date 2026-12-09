@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { ProviderUsageSnapshot } from '@shared/types';
+import { WS_ACTION, WS_EVENT } from '@shared/ws-constants';
 import { isProviderAuthFailureMessage } from '@shared/provider-auth-errors';
 import {
   apiRequest,
@@ -32,6 +34,9 @@ export interface UseChatWebSocketResult {
   sessionActivity: StoredActivityEntry[];
   sessionCount: number;
   anyProcessing: boolean;
+  providerUsage: ProviderUsageSnapshot | null;
+  refreshingProviderUsage: boolean;
+  refreshProviderUsage: () => void;
   send: (msg: Record<string, unknown>) => void;
   reconnect: () => void;
   startAuth: () => void;
@@ -85,6 +90,9 @@ export function useChatWebSocket(
   const [sessionCount, setSessionCount] = useState<number>(1);
   const [anyProcessing, setAnyProcessing] = useState<boolean>(false);
 
+  const [providerUsage, setProviderUsage] = useState<ProviderUsageSnapshot | null>(null);
+  const [refreshingProviderUsage, setRefreshingProviderUsage] = useState(false);
+  const providerUsageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const responseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -127,6 +135,19 @@ export function useChatWebSocket(
       messageQueueRef.current.push(msg);
     }
   }, []);
+
+  const finishProviderUsageRefresh = useCallback(() => {
+    if (providerUsageTimer.current !== null) clearTimeout(providerUsageTimer.current);
+    providerUsageTimer.current = null;
+    setRefreshingProviderUsage(false);
+  }, []);
+
+  const refreshProviderUsage = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN || providerUsageTimer.current !== null) return;
+    setRefreshingProviderUsage(true);
+    providerUsageTimer.current = setTimeout(finishProviderUsageRefresh, 7000);
+    send({ action: WS_ACTION.REFRESH_PROVIDER_USAGE });
+  }, [finishProviderUsageRefresh, send]);
 
   const {
     authModal,
@@ -365,6 +386,17 @@ export function useChatWebSocket(
       confirm_action_prompt: (d) => onLocalToolEventRef.current?.(d),
       show_image: (d) => onLocalToolEventRef.current?.(d),
       notify: (d) => onLocalToolEventRef.current?.(d),
+      [WS_EVENT.PROVIDER_USAGE_UPDATED]: ({ providerUsage }) => {
+        if (providerUsage !== null && providerUsage?.schema_version !== 1) return;
+        setProviderUsage(providerUsage);
+        finishProviderUsageRefresh();
+        if (window.parent === window) return;
+        try {
+          const targetOrigin = window.location.ancestorOrigins?.[0] ??
+            new URL(document.referrer || window.location.href).origin;
+          window.parent.postMessage({ type: 'fibe_provider_usage_updated', providerUsage }, targetOrigin);
+        } catch { /* The embedding parent may have navigated. */ }
+      },
       sessions_updated: (d) => {
         if (typeof d.count === 'number') setSessionCount(d.count);
         if (typeof d.anyProcessing === 'boolean')
@@ -395,6 +427,7 @@ export function useChatWebSocket(
 
     ws.onclose = (event: CloseEvent) => {
       if (wsRef.current !== ws) return;
+      finishProviderUsageRefresh();
 
       if (event.code === WS_CLOSE.UNAUTHORIZED) {
         clearToken();
@@ -436,6 +469,7 @@ export function useChatWebSocket(
     send,
     clearResponseTimer,
     startResponseTimer,
+    finishProviderUsageRefresh,
     setAuthModal,
     onProcessingStateRef,
     onMessageRef,
@@ -514,8 +548,9 @@ export function useChatWebSocket(
       clearResponseTimer();
       wsRef.current?.close();
       wsRef.current = null;
+      finishProviderUsageRefresh();
     };
-  }, [connect, clearResponseTimer, reconnect]);
+  }, [connect, clearResponseTimer, reconnect, finishProviderUsageRefresh]);
 
   return {
     state,
@@ -525,6 +560,9 @@ export function useChatWebSocket(
     sessionActivity,
     sessionCount,
     anyProcessing,
+    providerUsage,
+    refreshingProviderUsage,
+    refreshProviderUsage,
     send,
     reconnect,
     startAuth,

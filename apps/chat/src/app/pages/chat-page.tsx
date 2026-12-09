@@ -788,6 +788,9 @@ export function ChatPage() {
     sessionActivity,
     sessionCount,
     anyProcessing,
+    providerUsage,
+    refreshingProviderUsage,
+    refreshProviderUsage,
     send,
     reconnect,
     startAuth,
@@ -1496,6 +1499,9 @@ export function ChatPage() {
               }
               mobileSessionStats={mobileSessionStats}
               sessionTokenUsage={sessionTokenUsage}
+              providerUsage={providerUsage}
+              refreshingProviderUsage={refreshingProviderUsage}
+              onRefreshProviderUsage={refreshProviderUsage}
               mobileBrainClasses={mobileBrainClasses}
               statusClass={statusClass}
               searchQuery={searchQuery}
