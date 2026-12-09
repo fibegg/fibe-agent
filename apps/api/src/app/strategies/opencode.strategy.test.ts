@@ -1871,49 +1871,30 @@ describe('buildOpencodeRunArgs', () => {
   });
 });
 
-describe('buildOpencodeRunArgs', () => {
-  test('places `--` immediately before the prompt so opencode treats it as a positional', () => {
-    const args = buildOpencodeRunArgs(
-      'hello',
-      ['--model', 'openai/gpt-5.4'],
-      null,
-    );
-    expect(args).toEqual([
-      'run',
-      '--model',
-      'openai/gpt-5.4',
-      '--thinking',
-      '--format',
-      'json',
-      '--',
-      'hello',
-    ]);
-  });
+describe('OpencodeStrategy workspace git boundary', () => {
+  test('initializes a .git boundary in non-repository workspaces and preserves ancestor .git boundaries', () => {
+    const isolatedRoot = join(tmpdir(), `fibe-oc-git-boundary-${process.pid}-${Date.now()}`);
+    const workspace = join(isolatedRoot, 'opencode_workspace');
+    const repoRoot = join(isolatedRoot, 'existing_repo');
+    const nestedWorkspace = join(repoRoot, 'subdir');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(join(repoRoot, '.git'), { recursive: true });
+    mkdirSync(nestedWorkspace, { recursive: true });
+    try {
+      const strategy = makeStrategy();
+      const ensureYolo = (
+        strategy as unknown as { ensureYoloConfig: (dir: string) => void }
+      ).ensureYoloConfig.bind(strategy);
 
-  test('still delimits the prompt with `--` when it starts with a dash (markdown bullet)', () => {
-    const dashPrompt = '- bullet from system prompt\n[SYSCHECK]';
-    const args = buildOpencodeRunArgs(
-      dashPrompt,
-      ['--model', 'openai/gpt-5.4'],
-      null,
-    );
-    const separatorIndex = args.indexOf('--');
-    expect(separatorIndex).toBeGreaterThan(-1);
-    expect(args[separatorIndex + 1]).toBe(dashPrompt);
-    expect(args[args.length - 1]).toBe(dashPrompt);
-  });
+      ensureYolo(workspace);
+      expect(existsSync(join(workspace, 'opencode.json'))).toBe(true);
+      expect(existsSync(join(workspace, '.git'))).toBe(true);
 
-  test('resumes the exact saved session', () => {
-    const args = buildOpencodeRunArgs('hi', [], 'session-123');
-    expect(args).toEqual([
-      'run',
-      '--session',
-      'session-123',
-      '--thinking',
-      '--format',
-      'json',
-      '--',
-      'hi',
-    ]);
+      ensureYolo(nestedWorkspace);
+      expect(existsSync(join(nestedWorkspace, 'opencode.json'))).toBe(true);
+      expect(existsSync(join(nestedWorkspace, '.git'))).toBe(false);
+    } finally {
+      rmSync(isolatedRoot, { recursive: true, force: true });
+    }
   });
 });

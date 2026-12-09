@@ -2,7 +2,7 @@ import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types'
 import { addSessionUsage, asRecord, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
 import { opencodeTokens, refreshDeepseekUsage, refreshOpenRouterUsage } from './opencode-provider-usage';
 import { assertStructuredOutputSupport } from './structured-output';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -1013,7 +1013,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     return 'queued';
   }
 
-  /** Writes the non-interactive permission config when absent. */
+  /** Writes the non-interactive permission config and bounds worktree discovery when absent. */
   private ensureYoloConfig(workspaceDir: string): void {
     const configPath = join(workspaceDir, OPENCODE_CONFIG_FILE);
     try {
@@ -1024,6 +1024,33 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     } catch (err) {
       this.logger.warn(
         'Failed to write opencode.json config',
+        (err as Error).message,
+      );
+    }
+    this.ensureWorkspaceGitBoundary(workspaceDir);
+  }
+
+  /**
+   * OpenCode walks upward for `.git` and falls back to `worktree: "/"` when none exists,
+   * scanning/watching the entire container root (including `/opt/fibe/host`) and OOMing.
+   */
+  private ensureWorkspaceGitBoundary(workspaceDir: string): void {
+    try {
+      for (
+        let dir = resolve(workspaceDir);
+        dir !== dirname(dir);
+        dir = dirname(dir)
+      ) {
+        if (existsSync(join(dir, '.git'))) return;
+      }
+      spawnSync('git', ['init', '-q'], {
+        cwd: workspaceDir,
+        stdio: 'ignore',
+        timeout: 5_000,
+      });
+    } catch (err) {
+      this.logger.warn(
+        'Failed to initialize git boundary in OpenCode workspace',
         (err as Error).message,
       );
     }
