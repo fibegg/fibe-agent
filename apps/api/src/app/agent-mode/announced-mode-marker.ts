@@ -3,7 +3,7 @@ const WORK_MODE_NAMES =
 
 /** `[MODE:DIALOG]` or `[MODE]Dialog[/MODE]`, optionally bold, at the start of a reply. */
 const LEADING_MARKER = new RegExp(
-  String.raw`^\s*(?:\*\*|__)?\[\s*MODE\s*(?::\s*(?:${WORK_MODE_NAMES})\s*\]|\]\s*(?:${WORK_MODE_NAMES})\s*\[\s*/\s*MODE\s*\])(?:\*\*|__)?[ \t]*(?:\r?\n)*`,
+  String.raw`^\s*(?:\*\*|__)?\[\s*MODE\s*(?::\s*(?:${WORK_MODE_NAMES})\s*\]|\]\s*(?:${WORK_MODE_NAMES})(?:\.\.\.|…)?\s*\[\s*/\s*MODE\s*\])(?:\*\*|__)?[ \t]*(?:\r?\n)*`,
   'i',
 );
 

@@ -384,6 +384,23 @@ describe('OrchestratorService', () => {
     expect(ctx.activeResponseFormat).toBeUndefined();
   });
 
+  test.each([
+    ['[MODE:DIA', 'LOG]\n\n'],
+    ['**[MODE:BUILD', 'ING]**\n'],
+    ['[MODE]Casting', '...[/MODE]\n'],
+  ])('a plain text answer is finalized without the split announcement %s%s', async (...chunks) => {
+    const { orch, ctx, messageStore } = await createOrchestrator();
+    ctx.isAuthenticated = true;
+    const answer = 'Answer with a later [MODE:DIALOG] example.';
+    spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_p, _m, chunk) => {
+      for (const part of chunks) chunk(part);
+      chunk(answer);
+    });
+    await orch.handleClientMessage(ctx, { action: WS_ACTION.SEND_CHAT_MESSAGE, text: 'which' });
+    expect(messageStore.all().at(-1)).toMatchObject({ role: 'assistant', body: answer });
+    expect(ctx.lastStreamText).toBe(answer);
+  });
+
   test('a generative chat answer is stored without its announced mode marker', async () => {
     const { orch, ctx, messageStore } = await createOrchestrator();
     ctx.isAuthenticated = true;

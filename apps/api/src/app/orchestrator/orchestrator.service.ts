@@ -28,8 +28,8 @@ import { FibeSyncService } from '../fibe-sync/fibe-sync.service';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 import { AgentModeStoreService } from '../agent-mode/agent-mode.store.service';
-import { createAgentModeTriggerStream } from '../agent-mode/agent-mode-trigger-stream';
-import { withoutAnnouncedMode } from '../agent-mode/announced-mode-marker';
+import { createAgentModeTriggerStream, stripAgentModeTriggers } from '../agent-mode/agent-mode-trigger-stream';
+import { stripLeadingModeMarkers, withoutAnnouncedMode } from '../agent-mode/announced-mode-marker';
 import { UploadsService } from '../uploads/uploads.service';
 import type {
   AuthConnection,
@@ -1287,6 +1287,14 @@ export class OrchestratorService implements OnModuleInit {
     const usageGeneration = this.providerUsage?.getGeneration();
     let requestState: 'completed' | 'failed' = 'completed';
     let accumulated = '';
+    let rawReply = '';
+    const finalizePlainText = () => {
+      // The trigger stream can consume the inner marker before we see its framing.
+      const reply = stripLeadingModeMarkers(rawReply);
+      if (reply === rawReply) return;
+      accumulated = stripAgentModeTriggers(reply, () => undefined);
+      ctx.streamTextAccumulated = accumulated;
+    };
     const syntheticStepId = 'generating-response';
     const syntheticStep: ThinkingStep = {
       id: syntheticStepId,
@@ -1478,7 +1486,9 @@ export class OrchestratorService implements OnModuleInit {
         fullPrompt,
         model,
         (chunk) => {
-          if (!responseFormat) emitVisibleChunk(modeTriggerStream.push(chunk));
+          if (responseFormat) return;
+          rawReply += chunk;
+          emitVisibleChunk(modeTriggerStream.push(chunk));
         },
         callbacks,
         systemPrompt || undefined,
@@ -1493,6 +1503,7 @@ export class OrchestratorService implements OnModuleInit {
         bcastConv(WS_EVENT.STRUCTURED_OUTPUT, { output: structuredOutput });
       } else {
         emitVisibleChunk(modeTriggerStream.flush());
+        finalizePlainText();
       }
       finishAgentStream(
         this.finishStreamDeps(ctx),
@@ -1507,6 +1518,7 @@ export class OrchestratorService implements OnModuleInit {
       const raw = err instanceof Error ? err.message : String(err);
       this.providerUsage?.recordQuotaFailure(raw, usageGeneration);
       if (raw === INTERRUPTED_MESSAGE) {
+        finalizePlainText();
         if (accumulated.trim()) {
           finishAgentStream(
             this.finishStreamDeps(ctx),
