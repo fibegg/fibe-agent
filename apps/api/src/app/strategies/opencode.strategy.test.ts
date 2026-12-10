@@ -8,12 +8,14 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   OpencodeStrategy,
   buildOpencodeRunArgs,
+  opencodeConfigInstallDirs,
   resolveOpencodeAppServerTurnTimeoutMs,
+  settleOpencodeConfigDirDependencies,
 } from './opencode.strategy';
 import { StrategyRegistryService } from './strategy-registry.service';
 import type { AuthConnection, LogoutConnection } from './strategy.types';
@@ -69,6 +71,13 @@ function sendEvent(clients, event) {
 if (args[0] === 'serve') {
   const port = Number(args[args.indexOf('--port') + 1]);
   record({ type: 'spawn', pid: process.pid });
+  let stallsSessionChecks = false;
+  if (process.env.OPENCODE_FAKE_MODE === 'first-server-stalls-session-check') {
+    try {
+      fs.writeFileSync(process.env.OPENCODE_FAKE_REQUESTS_PATH + '.stalled', String(process.pid), { flag: 'wx' });
+      stallsSessionChecks = true;
+    } catch {}
+  }
   const clients = new Set();
   const sessionID = process.env.OPENCODE_FAKE_SESSION_ID || 'ses_fakeOpenCodeSession';
   let messageCounter = 0;
@@ -116,6 +125,9 @@ if (args[0] === 'serve') {
       return;
     }
     const sessionMatch = url.pathname.match(/^\\/session\\/([^/]+)$/);
+    if (req.method === 'GET' && sessionMatch && stallsSessionChecks) {
+      return;
+    }
     if (req.method === 'GET' && sessionMatch) {
       if (process.env.OPENCODE_FAKE_MODE === 'missing-session') {
         sendJson(res, 404, { error: 'No conversation found with session ID: ' + sessionMatch[1] });
@@ -1517,6 +1529,23 @@ describe('OpencodeStrategy', () => {
     expect(requests().filter((request) => request.type === 'create-session-body')).toHaveLength(1);
   });
 
+  test('a stalled reused server is replaced without its exit failing the turn', async () => {
+    const { data, requests, pids } = appServerFixture();
+    process.env.OPENCODE_FAKE_MODE = 'first-server-stalls-session-check';
+    process.env.OPENCODE_FAKE_MESSAGE = 'per-turn';
+    const strategy = makeStrategy(data);
+    const chunks: string[] = [];
+    await strategy.executePromptStreaming('first turn', model, (chunk) => chunks.push(chunk));
+    await strategy.executePromptStreaming('second turn', model, (chunk) => chunks.push(chunk));
+
+    expect(pids()).toHaveLength(2);
+    expect(chunks.join('')).toBe('reply-1reply-1');
+    expect(requests().filter((request) => request.type === 'create-session-body')).toHaveLength(1);
+    expect(
+      requests().filter((request) => request.type === 'message-body').map((request) => request.sessionID),
+    ).toEqual(['ses_fakeOpenCodeSession', 'ses_fakeOpenCodeSession']);
+  }, 20_000);
+
   test('restarts a crashed server and resumes the saved session', async () => {
     const { data, requests, pids } = appServerFixture();
     const strategy = makeStrategy(data);
@@ -1921,6 +1950,104 @@ describe('OpencodeStrategy workspace git boundary', () => {
       expect(existsSync(join(nestedWorkspace, '.git'))).toBe(false);
     } finally {
       rmSync(isolatedRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('OpenCode config dir dependency install', () => {
+  const lockDeps = (dir: string) =>
+    JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8')).packages[''].dependencies;
+
+  test('marks a pristine config dir as installed so OpenCode skips its in-process npm install', () => {
+    const dir = join(tmpdir(), `fibe-oc-settle-${process.pid}-${Date.now()}`, 'opencode');
+    try {
+      expect(settleOpencodeConfigDirDependencies(dir)).toBe(true);
+      expect(existsSync(join(dir, 'node_modules'))).toBe(true);
+      expect(lockDeps(dir)).toEqual({ '@opencode-ai/plugin': '*' });
+      expect(settleOpencodeConfigDirDependencies(dir)).toBe(false);
+    } finally {
+      rmSync(dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  test('settles a half-finished install that only declares the plugin and preserves lock entries', () => {
+    const dir = join(tmpdir(), `fibe-oc-settle-partial-${process.pid}-${Date.now()}`);
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { '@opencode-ai/plugin': '1.18.34' } }));
+    writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/zod': { version: '4.0.0' } } }));
+    try {
+      expect(settleOpencodeConfigDirDependencies(dir)).toBe(true);
+      const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'));
+      expect(lock.packages['node_modules/zod']).toEqual({ version: '4.0.0' });
+      expect(lock.packages[''].dependencies).toEqual({ '@opencode-ai/plugin': '*' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('leaves user-managed config dependencies and unreadable lockfiles to OpenCode', () => {
+    const userDir = join(tmpdir(), `fibe-oc-settle-user-${process.pid}-${Date.now()}`);
+    const brokenDir = `${userDir}-broken`;
+    mkdirSync(userDir, { recursive: true });
+    mkdirSync(brokenDir, { recursive: true });
+    writeFileSync(join(userDir, 'package.json'), JSON.stringify({ dependencies: { 'opencode-foo': '1.0.0' } }));
+    writeFileSync(join(brokenDir, 'package-lock.json'), '{not json');
+    try {
+      expect(settleOpencodeConfigDirDependencies(userDir)).toBe(false);
+      expect(existsSync(join(userDir, 'node_modules'))).toBe(false);
+      expect(existsSync(join(userDir, 'package-lock.json'))).toBe(false);
+      expect(settleOpencodeConfigDirDependencies(brokenDir)).toBe(false);
+      expect(readFileSync(join(brokenDir, 'package-lock.json'), 'utf8')).toBe('{not json');
+    } finally {
+      rmSync(userDir, { recursive: true, force: true });
+      rmSync(brokenDir, { recursive: true, force: true });
+    }
+  });
+
+  test('lists the same config dirs OpenCode installs into, bounded by the workspace .git', () => {
+    const root = realpathSync(tmpdir());
+    const base = join(root, `fibe-oc-dirs-${process.pid}-${Date.now()}`);
+    const home = join(base, 'home');
+    const workspace = join(base, 'data', 'conv', 'opencode_workspace');
+    mkdirSync(join(workspace, '.git'), { recursive: true });
+    mkdirSync(join(workspace, '.opencode', 'skills'), { recursive: true });
+    mkdirSync(join(base, 'data', '.opencode'), { recursive: true }); // Above the .git boundary.
+    mkdirSync(join(home, '.opencode'), { recursive: true });
+    try {
+      expect(opencodeConfigInstallDirs(workspace, { HOME: home, OPENCODE_CONFIG_DIR: join(base, 'extra') })).toEqual([
+        join(home, '.config', 'opencode'),
+        join(workspace, '.opencode'),
+        join(home, '.opencode'),
+        join(base, 'extra'),
+      ]);
+      expect(opencodeConfigInstallDirs(workspace, { HOME: home, XDG_CONFIG_HOME: join(base, 'xdg'), OPENCODE_DISABLE_PROJECT_CONFIG: '1' })).toEqual([
+        join(base, 'xdg', 'opencode'),
+        join(home, '.opencode'),
+      ]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('ensureYoloConfig settles the global and workspace config dirs before OpenCode boots', () => {
+    const base = join(tmpdir(), `fibe-oc-yolo-settle-${process.pid}-${Date.now()}`);
+    const workspace = join(base, 'opencode_workspace');
+    mkdirSync(join(workspace, '.opencode'), { recursive: true });
+    const previousHome = process.env.HOME;
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    process.env.HOME = join(base, 'home');
+    delete process.env.XDG_CONFIG_HOME;
+    try {
+      const strategy = makeStrategy();
+      (strategy as unknown as { ensureYoloConfig: (dir: string) => void }).ensureYoloConfig(workspace);
+      expect(lockDeps(join(base, 'home', '.config', 'opencode'))).toEqual({ '@opencode-ai/plugin': '*' });
+      expect(lockDeps(join(workspace, '.opencode'))).toEqual({ '@opencode-ai/plugin': '*' });
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

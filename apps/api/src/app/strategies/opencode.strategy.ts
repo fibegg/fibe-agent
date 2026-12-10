@@ -5,6 +5,8 @@ import { assertStructuredOutputSupport } from './structured-output';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -12,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import {
@@ -49,6 +52,7 @@ const OPENCODE_APP_SERVER_TURN_TIMEOUT_MS = 60 * 1000;
 const OPENCODE_APP_SERVER_TURN_TIMEOUT_ENV =
   'OPENCODE_APP_SERVER_TURN_TIMEOUT_MS';
 const OPENCODE_APP_SERVER_EVENT_LOG_LIMIT = 5;
+const OPENCODE_APP_SERVER_RECENT_EVENT_LIMIT = 12;
 const API_KEY_LOG_PATTERN =
   /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,})\b/g;
 const SECRET_FIELD_LOG_PATTERN =
@@ -383,6 +387,8 @@ interface OpenCodeEventState {
   rejectIdle: (error: Error) => void;
   processOutputBuffer: string;
   eventTypes: string[];
+  recentEventTypes: string[];
+  eventCount: number;
   onTurnProgress?: () => void;
   postStepFinishIdleTimer?: NodeJS.Timeout | null;
   retireAppServerAfterTurn?: boolean;
@@ -401,6 +407,89 @@ interface OpenCodeEventState {
   emittedToolStateByPartId: Map<string, string>;
   /** Message roles used to suppress echoed user text. */
   messageRoleById: Map<string, string>;
+}
+
+const OPENCODE_PLUGIN_PACKAGE = '@opencode-ai/plugin';
+
+/** Mirrors OpenCode 1.18 `ConfigPaths.directories`: each one receives a boot-time dependency install. */
+export function opencodeConfigInstallDirs(
+  workspaceDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const home = env.HOME || homedir();
+  const dirs = [join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode')];
+  if (!env.OPENCODE_DISABLE_PROJECT_CONFIG) {
+    // OpenCode walks from the directory up to the worktree (the nearest `.git`).
+    for (let dir = resolve(workspaceDir); ; dir = dirname(dir)) {
+      if (existsSync(join(dir, '.opencode'))) dirs.push(join(dir, '.opencode'));
+      if (existsSync(join(dir, '.git')) || dir === dirname(dir)) break;
+    }
+  }
+  if (existsSync(join(home, '.opencode'))) dirs.push(join(home, '.opencode'));
+  if (env.OPENCODE_CONFIG_DIR) dirs.push(resolve(env.OPENCODE_CONFIG_DIR));
+  return [...new Set(dirs)];
+}
+
+function readJsonRecord(path: string): Record<string, unknown> | null | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Marks a config dir's dependencies as installed when Fibe owns it: no package.json,
+ * or one that declares only `@opencode-ai/plugin`. Unwritable dirs are skipped by
+ * OpenCode itself; user-managed manifests and unreadable lockfiles are left alone.
+ * Returns whether the directory was changed.
+ */
+export function settleOpencodeConfigDirDependencies(dir: string): boolean {
+  mkdirSync(dir, { recursive: true });
+  try {
+    accessSync(dir, fsConstants.W_OK);
+  } catch {
+    return false;
+  }
+  const manifest = readJsonRecord(join(dir, 'package.json'));
+  if (manifest === null) return false;
+  const declared = new Set<string>();
+  for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+    const deps = manifest?.[field];
+    if (deps && typeof deps === 'object') for (const name of Object.keys(deps)) declared.add(name);
+  }
+  declared.delete(OPENCODE_PLUGIN_PACKAGE);
+  if (declared.size > 0) return false;
+
+  const lockPath = join(dir, 'package-lock.json');
+  const lock = readJsonRecord(lockPath);
+  if (lock === null) return false;
+  const packages = (lock?.packages && typeof lock.packages === 'object' ? lock.packages : {}) as Record<string, unknown>;
+  const root = (packages[''] && typeof packages[''] === 'object' ? packages[''] : {}) as Record<string, unknown>;
+  const rootDeps = (root.dependencies && typeof root.dependencies === 'object' ? root.dependencies : {}) as Record<string, unknown>;
+  let changed = false;
+  if (!existsSync(join(dir, 'node_modules'))) {
+    mkdirSync(join(dir, 'node_modules'));
+    changed = true;
+  }
+  if (!(OPENCODE_PLUGIN_PACKAGE in rootDeps)) {
+    const next = {
+      lockfileVersion: 3,
+      requires: true,
+      ...lock,
+      packages: {
+        ...packages,
+        '': { ...root, dependencies: { ...rootDeps, [OPENCODE_PLUGIN_PACKAGE]: '*' } },
+      },
+    };
+    writeFileSync(lockPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644 });
+    changed = true;
+  }
+  return changed;
 }
 
 /** Owns the process across connection sessions for one conversation. */
@@ -692,6 +781,8 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       rejectIdle: () => undefined,
       processOutputBuffer: '',
       eventTypes: [],
+      recentEventTypes: [],
+      eventCount: 0,
       messagePostStarted: false,
       idleObservedAfterPost: false,
       currentTurnObserved: false,
@@ -1041,6 +1132,32 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       );
     }
     this.ensureWorkspaceGitBoundary(workspaceDir);
+    this.ensureConfigDirDependenciesSettled(workspaceDir);
+  }
+
+  /**
+   * OpenCode 1.18 forks an in-process npm (Arborist) install of `@opencode-ai/plugin`
+   * into every config directory on instance boot. With network access that install
+   * pins the server's only JS thread and grows RSS until the 2 GB runtime OOMs, so
+   * `/event`, `/session` and prompt processing stall mid-turn. OpenCode skips the
+   * install when `node_modules` exists and `package-lock.json` already lists every
+   * required package, so Fibe-owned (pristine) config dirs are marked settled.
+   * Directories with their own dependencies are left for OpenCode to manage.
+   */
+  private ensureConfigDirDependenciesSettled(
+    workspaceDir: string,
+    env: NodeJS.ProcessEnv = process.env,
+  ): void {
+    for (const dir of opencodeConfigInstallDirs(workspaceDir, env)) {
+      try {
+        settleOpencodeConfigDirDependencies(dir);
+      } catch (err) {
+        this.logger.warn(
+          `Failed to settle OpenCode config dependencies in ${dir}`,
+          (err as Error).message,
+        );
+      }
+    }
   }
 
   /**
@@ -1342,17 +1459,28 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     this.activeAppServerState = state;
     let completed = false;
     let eventStream: { stop: () => void; done: Promise<void> } | null = null;
-    const unsubscribeAppServerOutput = appServer.onOutput((output) =>
-      this.handleAppServerOutput(state, output),
-    );
-    const unsubscribeAppServerClose = appServer.onClose(() => {
-      const error = new Error(this.withAppServerErrorExcerpt(
-        'OpenCode app-server exited during the turn',
-        state.processOutputBuffer,
-      ));
-      state.rejectTurn(error);
-      state.rejectIdle(error);
-    });
+    // Turn handlers follow the server that actually serves this turn: when a stale
+    // reused server is replaced, its (intentional) exit must not fail the turn.
+    let unbindAppServerHandlers: () => void = () => undefined;
+    const bindAppServerHandlers = (server: HttpAppServerProcess) => {
+      unbindAppServerHandlers();
+      const unsubscribeOutput = server.onOutput((output) =>
+        this.handleAppServerOutput(state, output),
+      );
+      const unsubscribeClose = server.onClose(() => {
+        const error = new Error(this.withAppServerErrorExcerpt(
+          'OpenCode app-server exited during the turn',
+          state.processOutputBuffer,
+        ));
+        state.rejectTurn(error);
+        state.rejectIdle(error);
+      });
+      unbindAppServerHandlers = () => {
+        unsubscribeOutput();
+        unsubscribeClose();
+      };
+    };
+    bindAppServerHandlers(appServer);
     const existingSessionId = this.readStoredSession();
     try {
       this.logAppServerPhase(state, reusedServer ? 'reused' : 'starting');
@@ -1386,6 +1514,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         eventStream = null;
         const freshServer = this.createAppServer(workspaceDir, env);
         this.activeAppServer = freshServer;
+        bindAppServerHandlers(freshServer);
         await this.appServer.replace(fingerprint, freshServer);
         await freshServer.start();
         activeServer = freshServer;
@@ -1515,8 +1644,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       }
       throw err;
     } finally {
-      unsubscribeAppServerOutput();
-      unsubscribeAppServerClose();
+      unbindAppServerHandlers();
       eventStream?.stop();
       await eventStream?.done.catch(() => undefined);
       if (callbacks?.onProviderUsage) {
@@ -1699,9 +1827,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       if (isAbortError(err) || /\btimed out\b/i.test(message)) {
         this.activePromptAbort?.abort();
         this.activeSseAbort?.abort();
-        const events = state.eventTypes.length
-          ? state.eventTypes.join(',')
-          : 'none';
+        const events = this.describeAppServerEvents(state);
         const detail = state.hasVisibleOutput
           ? `no session.idle or session.error received after assistant output; events=${events}`
           : sanitizeLogValue(message);
@@ -1754,6 +1880,14 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     this.logger.log(
       `OpenCode app-server ${phase}: ${this.describeAppServerTurn(state)}${detail ? ` ${detail}` : ''}`,
     );
+  }
+
+  /** First events plus the most recent ones, so timeouts show where the turn stopped. */
+  private describeAppServerEvents(state: OpenCodeEventState): string {
+    if (!state.eventCount) return 'none';
+    const first = state.eventTypes.join(',');
+    if (state.eventCount <= state.eventTypes.length) return first;
+    return `${first} ... recent=${state.recentEventTypes.join(',')} total=${state.eventCount}`;
   }
 
   private markAppServerVisibleOutput(state: OpenCodeEventState): void {
@@ -1939,9 +2073,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         timeout = setTimeout(() => {
           this.activePromptAbort?.abort();
           this.activeSseAbort?.abort();
-          const events = state.eventTypes.length
-            ? state.eventTypes.join(',')
-            : 'none';
+          const events = this.describeAppServerEvents(state);
           const reason =
             requireIdle && state.hasVisibleOutput
               ? 'no session.idle or session.error received after assistant output'
@@ -2077,6 +2209,14 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       return;
     }
     const props = event.properties ?? {};
+    if (event.type) {
+      state.eventCount += 1;
+      if (event.type !== 'message.part.delta') {
+        state.recentEventTypes.push(event.type);
+        if (state.recentEventTypes.length > OPENCODE_APP_SERVER_RECENT_EVENT_LIMIT)
+          state.recentEventTypes.shift();
+      }
+    }
     if (
       event.type &&
       state.eventTypes.length < OPENCODE_APP_SERVER_EVENT_LOG_LIMIT
