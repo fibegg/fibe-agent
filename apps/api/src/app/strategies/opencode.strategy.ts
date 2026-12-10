@@ -68,6 +68,7 @@ const YOLO_CONFIG = JSON.stringify(
     permission: 'allow',
     autoupdate: false,
     share: 'disabled',
+    snapshot: false,
   },
   null,
   2,
@@ -265,11 +266,11 @@ const OPENCODE_PROVIDER_IDS: Record<StoredProvider, string> = {
   openrouter: 'openrouter',
   anthropic: 'anthropic',
   openai: 'openai',
-  gemini: 'gemini',
+  gemini: 'google',
   deepseek: 'deepseek',
   'custom-openai-compatible': 'openai',
   'custom-anthropic': 'anthropic',
-  'custom-gemini': 'gemini',
+  'custom-gemini': 'google',
 };
 
 function normalizeStoredProvider(provider?: string): StoredProvider {
@@ -315,6 +316,7 @@ interface OpenCodePart {
   sessionID: string;
   messageID: string;
   type: string;
+  reason?: string;
   cost?: number;
   text?: string;
   tool?: string;
@@ -382,6 +384,8 @@ interface OpenCodeEventState {
   processOutputBuffer: string;
   eventTypes: string[];
   onTurnProgress?: () => void;
+  postStepFinishIdleTimer?: NodeJS.Timeout | null;
+  retireAppServerAfterTurn?: boolean;
   messagePostStarted: boolean;
   idleObservedAfterPost: boolean;
   currentTurnObserved: boolean;
@@ -715,9 +719,17 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       rejectPromise(error);
     };
     state.resolveIdle = () => {
+      if (state.postStepFinishIdleTimer) {
+        clearTimeout(state.postStepFinishIdleTimer);
+        state.postStepFinishIdleTimer = null;
+      }
       resolveIdlePromise();
     };
     state.rejectIdle = (error: Error) => {
+      if (state.postStepFinishIdleTimer) {
+        clearTimeout(state.postStepFinishIdleTimer);
+        state.postStepFinishIdleTimer = null;
+      }
       rejectIdlePromise(error);
     };
     return state;
@@ -820,6 +832,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     permission: 'allow',
     autoupdate: false,
     share: 'disabled',
+    snapshot: false,
   };
 
   private static isRecord(value: unknown): value is Record<string, unknown> {
@@ -1361,36 +1374,64 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         );
       }
       let activeServer = appServer;
-      try {
-        eventStream = await this.openAppServerEventStream(
-          activeServer,
-          state,
-          reusedServer ? 3_000 : OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
-        );
-      } catch (err) {
-        if (!reusedServer || this.streamInterrupted) throw err;
+      let usingReusedServer = Boolean(reusedServer);
+      const restartFreshServer = async (phase: string, err: unknown) => {
         this.logAppServerPhase(
           state,
-          'reused_event_stream_fallback_restart',
+          phase,
           `reason=${sanitizeLogValue(errorMessage(err))}`,
         );
+        eventStream?.stop();
+        await eventStream?.done.catch(() => undefined);
+        eventStream = null;
         const freshServer = this.createAppServer(workspaceDir, env);
         this.activeAppServer = freshServer;
         await this.appServer.replace(fingerprint, freshServer);
         await freshServer.start();
         activeServer = freshServer;
+        usingReusedServer = false;
         this.logAppServerPhase(state, 'started');
         eventStream = await this.openAppServerEventStream(
           activeServer,
           state,
           OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
         );
+      };
+      try {
+        eventStream = await this.openAppServerEventStream(
+          activeServer,
+          state,
+          usingReusedServer ? 3_000 : OPENCODE_APP_SERVER_REQUEST_TIMEOUT_MS,
+        );
+      } catch (err) {
+        if (!usingReusedServer || this.streamInterrupted) throw err;
+        await restartFreshServer('reused_event_stream_fallback_restart', err);
       }
       this.logAppServerPhase(state, 'event_stream_connected');
-      const sessionId = await this.ensureAppServerSession(
-        activeServer,
-        existingSessionId,
-      );
+      let sessionId: string;
+      try {
+        sessionId = await this.ensureAppServerSession(
+          activeServer,
+          existingSessionId,
+          usingReusedServer ? 5_000 : 15_000,
+        );
+      } catch (err) {
+        const msg = errorMessage(err);
+        if (
+          !usingReusedServer ||
+          this.streamInterrupted ||
+          missingSessionError(msg) ||
+          msg.includes('404')
+        ) {
+          throw err;
+        }
+        await restartFreshServer('reused_session_check_fallback_restart', err);
+        sessionId = await this.ensureAppServerSession(
+          activeServer,
+          existingSessionId,
+          15_000,
+        );
+      }
       if (this.streamInterrupted) throw new Error(INTERRUPTED_MESSAGE);
       state.sessionId = sessionId;
       this.activeAppServerSessionId = sessionId;
@@ -1491,13 +1532,17 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         }
         if (usage) callbacks.onProviderUsage(this.passiveUsage(state.providerID, usage));
       }
+      if (state.postStepFinishIdleTimer) {
+        clearTimeout(state.postStepFinishIdleTimer);
+        state.postStepFinishIdleTimer = null;
+      }
       this.activeSseAbort = null;
       this.activePromptAbort = null;
       await this.appServerAbort;
       this.appServerAbort = undefined;
       this.activeAppServerSessionId = null;
       this.activeAppServerState = null;
-      if (!completed || this.streamInterrupted) {
+      if (!completed || this.streamInterrupted || state.retireAppServerAfterTurn) {
         await this.appServer.stop(this.activeAppServer ?? appServer);
       }
       this.activeAppServer = null;
@@ -1536,12 +1581,13 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   private async ensureAppServerSession(
     appServer: HttpAppServerProcess,
     existingSessionId: string | null,
+    requestTimeoutMs = 15_000,
   ): Promise<string> {
     if (existingSessionId?.startsWith('ses_')) {
       try {
         const session = await appServer.json<OpenCodeSession>(
           `/session/${encodeURIComponent(existingSessionId)}`,
-          { query: this.appServerQuery() },
+          { query: this.appServerQuery(), timeoutMs: requestTimeoutMs },
         );
         return session.id;
       } catch (err) {
@@ -1556,6 +1602,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     const session = await appServer.json<OpenCodeSession>('/session', {
       method: 'POST',
       query: this.appServerQuery(),
+      timeoutMs: requestTimeoutMs,
       body: {
         title: `Fibe ${this.conversationDataDir?.getConversationId?.() ?? 'conversation'}`,
         permission: OPENCODE_SESSION_PERMISSION_ALLOW_ALL,
@@ -1712,6 +1759,12 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   private markAppServerVisibleOutput(state: OpenCodeEventState): void {
     state.hasVisibleOutput = true;
     state.resolveTurn('visible_output');
+    if (state.idleObservedAfterPost && !state.idle) {
+      state.idle = true;
+      this.endReasoning(state);
+      state.resolveIdle();
+      state.resolveTurn('idle');
+    }
   }
 
   private markCurrentUserMessage(
@@ -2197,9 +2250,17 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       case 'tool':
         if (!this.assistantMessageBelongsToCurrentTurn(state, part.messageID))
           break;
+        if (state.postStepFinishIdleTimer) {
+          clearTimeout(state.postStepFinishIdleTimer);
+          state.postStepFinishIdleTimer = null;
+        }
         this.emitToolPart(state, part);
         break;
       case 'step-start':
+        if (state.postStepFinishIdleTimer) {
+          clearTimeout(state.postStepFinishIdleTimer);
+          state.postStepFinishIdleTimer = null;
+        }
         this.startReasoning(state);
         break;
       case 'step-finish':
@@ -2210,6 +2271,28 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
           state.callbacks.onUsage(this.tokensFrom(part.tokens));
         }
         this.endReasoning(state);
+        if (
+          !state.idle &&
+          part.reason &&
+          part.reason !== 'tool-calls' &&
+          part.reason !== 'tool_calls' &&
+          this.assistantMessageBelongsToCurrentTurn(state, part.messageID) &&
+          (state.hasVisibleOutput || state.structuredOutput !== undefined)
+        ) {
+          if (state.postStepFinishIdleTimer) {
+            clearTimeout(state.postStepFinishIdleTimer);
+          }
+          state.postStepFinishIdleTimer = setTimeout(() => {
+            state.postStepFinishIdleTimer = null;
+            if (state.idle || state.errorResult.trim() || this.streamInterrupted) return;
+            state.idle = true;
+            state.retireAppServerAfterTurn = true;
+            this.endReasoning(state);
+            state.resolveIdle();
+            state.resolveTurn('idle');
+          }, 1_500);
+          state.postStepFinishIdleTimer.unref?.();
+        }
         break;
       default:
         break;

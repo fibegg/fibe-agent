@@ -642,6 +642,30 @@ describe('OpencodeStrategy', () => {
     );
   });
 
+  test('stored custom-gemini provider metadata maps base URL config to OpenCode google provider', () => {
+    const authDir = join(TEST_HOME, '.local', 'share', 'opencode');
+    mkdirSync(authDir, { recursive: true });
+    writeFileSync(
+      join(authDir, 'auth.json'),
+      JSON.stringify({
+        api_key: 'test-custom-gemini-key',
+        provider: 'custom-gemini',
+        base_url: 'https://gemini-proxy.example.test/v1beta',
+      }),
+    );
+
+    const strategy = makeStrategy();
+    const env = (
+      strategy as unknown as { buildOpencodeEnv: () => NodeJS.ProcessEnv }
+    ).buildOpencodeEnv();
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}');
+
+    expect(env.GEMINI_API_KEY).toBe('test-custom-gemini-key');
+    expect(config.provider.google.options.baseURL).toBe(
+      'https://gemini-proxy.example.test/v1beta',
+    );
+  });
+
   test('cancelAuth prevents subsequent submitAuthCode from signaling', () => {
     const strategy = makeStrategy();
     const conn = makeConnection();
@@ -897,6 +921,7 @@ describe('OpencodeStrategy', () => {
     expect(config.permission).toBe('allow');
     expect(config.autoupdate).toBe(false);
     expect(config.share).toBe('disabled');
+    expect(config.snapshot).toBe(false);
     expect(config.mcp.fibe).toEqual({
       type: 'local',
       enabled: true,
@@ -1888,6 +1913,7 @@ describe('OpencodeStrategy workspace git boundary', () => {
 
       ensureYolo(workspace);
       expect(existsSync(join(workspace, 'opencode.json'))).toBe(true);
+      expect(JSON.parse(readFileSync(join(workspace, 'opencode.json'), 'utf8')).snapshot).toBe(false);
       expect(existsSync(join(workspace, '.git'))).toBe(true);
 
       ensureYolo(nestedWorkspace);
