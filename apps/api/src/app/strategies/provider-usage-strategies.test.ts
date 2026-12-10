@@ -19,7 +19,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ClaudeSdkStrategy } from './claude-sdk.strategy';
-import { claudeRateLimits } from './claude-provider-usage';
+import {
+  claudeRateLimitHeaders,
+  claudeRateLimits,
+} from './claude-provider-usage';
 import { codexRateLimits, readCodexRollout } from './codex-provider-usage';
 import { OpenaiCodexStrategy } from './openai-codex.strategy';
 import { OpencodeStrategy } from './opencode.strategy';
@@ -113,7 +116,7 @@ describe('provider usage adapter contracts', () => {
     ).toBeNull();
   });
 
-  test('Claude refresh uses auth status only and raw Anthropic keys keep a null balance', async () => {
+  test('Claude refresh probes unified rate-limit headers for OAuth tokens, falls back to auth status offline, and keeps raw Anthropic keys with a null balance', async () => {
     const requests = join(directory, 'claude-args.json');
     process.env.CLAUDE_PATH = executable(
       'claude',
@@ -124,6 +127,8 @@ describe('provider usage adapter contracts', () => {
     );
     _resetResolveClaudeCache();
     const strategy = new ClaudeSdkStrategy();
+
+    // 1. Offline / without stored OAuth token: preserves cached windows via auth status.
     const cached = claudeRateLimits({
       rateLimitType: 'five_hour',
       utilization: 0.4,
@@ -137,7 +142,85 @@ describe('provider usage adapter contracts', () => {
       'auth',
       'status',
     ]);
+
+    // 2. Stored setup-token (`agent_token.txt`): probes Anthropic /v1/messages unified rate-limit headers (including 7d-only and 5h+7d accounts).
+    writeFileSync(join(directory, 'agent_token.txt'), 'fixture-claude-oauth-token', {
+      mode: 0o600,
+    });
+    const fetchCalls: Array<{ url: string; auth: string | null }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      fetchCalls.push({ url: String(input), auth: headers.get('authorization') });
+      return new Response(JSON.stringify({ id: 'msg_fixture' }), {
+        status: 200,
+        headers: {
+          'anthropic-ratelimit-unified-5h-utilization': '0.58',
+          'anthropic-ratelimit-unified-5h-reset': String(future),
+          'anthropic-ratelimit-unified-5h-status': 'allowed',
+          'anthropic-ratelimit-unified-7d-utilization': '0.96',
+          'anthropic-ratelimit-unified-7d-reset': String(future),
+          'anthropic-ratelimit-unified-7d-status': 'allowed_warning',
+          'anthropic-ratelimit-unified-overage-status': 'rejected',
+        },
+      });
+    }) as typeof fetch;
+
+    const live = await strategy.refreshProviderUsage(null);
+    expect(fetchCalls).toEqual([
+      {
+        url: 'https://api.anthropic.com/v1/messages',
+        auth: 'Bearer fixture-claude-oauth-token',
+      },
+    ]);
+    expect(live).toMatchObject({
+      kind: 'subscription',
+      auth_mode: 'oauth',
+      plan_label: 'Claude Max',
+      status: 'warning',
+      primary_window_id: 'seven_day',
+      overage_status: 'rejected',
+      windows: [
+        {
+          id: 'five_hour',
+          used_percent: 58,
+          remaining_percent: 42,
+          resets_at: reset,
+          status: 'allowed',
+        },
+        {
+          id: 'seven_day',
+          used_percent: 96,
+          remaining_percent: 4,
+          resets_at: reset,
+          status: 'allowed_warning',
+        },
+      ],
+    });
+
+    // 3. 7-day-only account header parsing (no 5h window header) + 429 quota exhaustion headers.
+    const weeklyOnly = claudeRateLimitHeaders({
+      'anthropic-ratelimit-unified-7d-utilization': '0.97',
+      'anthropic-ratelimit-unified-7d-reset': String(future),
+      'anthropic-ratelimit-unified-7d-status': 'allowed_warning',
+      'anthropic-ratelimit-unified-overage-status': 'rejected',
+    });
+    expect(weeklyOnly).toMatchObject({
+      kind: 'subscription',
+      primary_window_id: 'seven_day',
+      status: 'warning',
+      windows: [
+        {
+          id: 'seven_day',
+          used_percent: 97,
+          remaining_percent: 3,
+          resets_at: reset,
+        },
+      ],
+    });
+
+    // 4. Raw Anthropic API keys keep a null balance and never invoke the OAuth probe or CLI.
     rmSync(requests);
+    fetchCalls.length = 0;
     process.env.ANTHROPIC_API_KEY = 'fixture-anthropic-key';
     expect(await strategy.refreshProviderUsage(cached)).toMatchObject({
       kind: 'api_key_usage',
@@ -146,6 +229,7 @@ describe('provider usage adapter contracts', () => {
       windows: [],
       balance: null,
     });
+    expect(fetchCalls).toHaveLength(0);
     expect(() => readFileSync(requests)).toThrow();
   });
 

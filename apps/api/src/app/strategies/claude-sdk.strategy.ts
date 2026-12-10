@@ -1,7 +1,12 @@
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { readUsageCommand } from '../provider-usage/provider-usage-command';
 import { applyWindowRollover, nonnegative, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
-import { claudeAuthUsage, claudeRateLimits } from './claude-provider-usage';
+import {
+  claudeAuthUsage,
+  claudePlanLabel,
+  claudeRateLimits,
+  fetchClaudeOAuthUsage,
+} from './claude-provider-usage';
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +24,7 @@ import type {
   AuthConnection,
   ConversationDataDirProvider,
   LogoutConnection,
+  ProviderUsageRefreshContext,
   StreamingCallbacks,
   SteerAgentResult,
   ToolEvent,
@@ -434,17 +440,102 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
     return credential?.kind === 'api' || this.getEnvApiToken() !== null;
   }
 
-  async refreshProviderUsage(cached: ProviderUsageSnapshot | null): Promise<ProviderUsageSnapshot> {
+  private getCredentialsFileOAuth(): {
+    accessToken: string;
+    subscriptionType?: string;
+  } | null {
+    for (const file of [
+      join(getClaudeConfigDir(), '.credentials.json'),
+      join(getClaudeHomeDir(), '.claude', '.credentials.json'),
+    ]) {
+      try {
+        if (!existsSync(file)) continue;
+        const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+          claudeAiOauth?: { accessToken?: unknown; subscriptionType?: unknown };
+        };
+        const accessToken =
+          typeof parsed?.claudeAiOauth?.accessToken === 'string'
+            ? parsed.claudeAiOauth.accessToken.trim()
+            : '';
+        if (!accessToken) continue;
+        const subscriptionType =
+          typeof parsed?.claudeAiOauth?.subscriptionType === 'string'
+            ? parsed.claudeAiOauth.subscriptionType
+            : undefined;
+        return { accessToken, subscriptionType };
+      } catch {
+        /* Ignore unreadable or partial credential files. */
+      }
+    }
+    return null;
+  }
+
+  private canProbeAnthropicOrigin(): boolean {
+    const raw = process.env.ANTHROPIC_BASE_URL?.trim();
+    if (!raw) return true;
+    try {
+      return new URL(raw).origin === 'https://api.anthropic.com';
+    } catch {
+      return false;
+    }
+  }
+
+  async refreshProviderUsage(
+    cached: ProviderUsageSnapshot | null,
+    context: ProviderUsageRefreshContext = {},
+  ): Promise<ProviderUsageSnapshot> {
     const credential = this.getAuthCredential();
     if (this.isRawApiKey(credential)) {
       return usageSnapshot('claude-code', 'api_key', { status: 'healthy' });
     }
+    const credsFile =
+      credential?.kind === 'oauth' ? null : this.getCredentialsFileOAuth();
+    const oauthToken =
+      credential?.kind === 'oauth'
+        ? credential.value
+        : (credsFile?.accessToken ?? null);
     const env: Record<string, string | undefined> = {};
-    if (credential?.kind === 'oauth') env.CLAUDE_CODE_OAUTH_TOKEN = credential.value;
-    const payload = await readUsageCommand(resolveClaude(), ['auth', 'status'], {
-      env: this.getClaudeProcessEnv(env),
-    }, 5000);
-    return claudeAuthUsage(payload, cached && applyWindowRollover(cached, Date.now()));
+    if (credential?.kind === 'oauth')
+      env.CLAUDE_CODE_OAUTH_TOKEN = credential.value;
+    const [probed, payload] = await Promise.all([
+      oauthToken && this.canProbeAnthropicOrigin()
+        ? fetchClaudeOAuthUsage(oauthToken, { model: context.model })
+        : Promise.resolve(null),
+      readUsageCommand(
+        resolveClaude(),
+        ['auth', 'status'],
+        {
+          env: this.getClaudeProcessEnv(env),
+        },
+        3800,
+      ),
+    ]);
+    if (probed?.status === 'auth_required') return probed;
+    const authUsage = claudeAuthUsage(
+      payload,
+      cached && applyWindowRollover(cached, Date.now()),
+    );
+    if (
+      authUsage.auth_mode === 'api_key' ||
+      (!probed && authUsage.status === 'auth_required')
+    ) {
+      return authUsage;
+    }
+    if (probed) {
+      const planLabel =
+        authUsage.plan_label ??
+        claudePlanLabel(credsFile?.subscriptionType) ??
+        (cached?.auth_mode === 'oauth' ? cached.plan_label : null) ??
+        null;
+      return applyWindowRollover(
+        {
+          ...probed,
+          plan_label: planLabel,
+        },
+        Date.now(),
+      );
+    }
+    return authUsage;
   }
 
   private turnCost(total: unknown, state: StreamTurnState): number | null {
