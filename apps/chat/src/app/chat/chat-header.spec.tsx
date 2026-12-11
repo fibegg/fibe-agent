@@ -577,8 +577,11 @@ describe('ChatHeader', () => {
       name: /effort/i,
     }) as HTMLInputElement;
     expect(range.value).toBe('2');
-    fireEvent.change(range, { target: { value: '0' } });
-    expect(onEffortSelect).toHaveBeenCalledWith('low');
+    expect(range.max).toBe('4');
+    for (const [value, effort] of [['0', 'low'], ['1', 'medium'], ['3', 'xhigh'], ['4', 'max']]) {
+      fireEvent.change(range, { target: { value } });
+      expect(onEffortSelect).toHaveBeenLastCalledWith(effort);
+    }
   });
 
   it('opens provider/model dropdown from Simplicate header', () => {

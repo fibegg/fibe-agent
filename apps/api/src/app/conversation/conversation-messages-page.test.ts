@@ -117,6 +117,13 @@ describe('GET /api/conversations/:id/messages paging', () => {
     expect(none.headers['x-has-more']).toBe('false');
   });
 
+  test('before without limit returns every earlier message in order', async () => {
+    const res = await get('?before=m5');
+    expect(res.statusCode).toBe(200);
+    expect(ids(res.json())).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(res.headers['x-has-more']).toBe('false');
+  });
+
   test('projects and enriches only the returned slice', async () => {
     const res = await get('?limit=2');
     expect(res.json()).toEqual([
@@ -149,6 +156,13 @@ describe('GET /api/conversations/:id/messages paging', () => {
       expect(res.headers['x-has-more']).toBeUndefined();
     },
   );
+
+  test('an empty before cursor returns 400 without a paging header', async () => {
+    const res = await get('?before=');
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ statusCode: 400, error: 'BadRequestException' });
+    expect(res.headers['x-has-more']).toBeUndefined();
+  });
 
   test('unknown conversation still returns 404', async () => {
     const res = await get('?limit=2', 'missing-thread');

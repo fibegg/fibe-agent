@@ -475,7 +475,8 @@ describe('MessageStoreService', () => {
     expect(makeService().deliveryGeneration()).not.toBe(original);
     writeFileSync(join(dataDir, 'messages.json'), '{broken');
     const corrupt = makeService();
-    expect(() => corrupt.deliveryGeneration()).toThrow('corrupt message history');
+    expect(() => corrupt.deliveryGeneration()).toThrow('Cannot admit delivery with unavailable message history');
+    expect(corrupt.canAcceptDelivery(original)).toBe(false);
     corrupt.clear();
     await corrupt.flush(true);
     expect(corrupt.deliveryGeneration()).toBeDefined();

@@ -419,14 +419,21 @@ describe('OrchestratorService', () => {
       const execute = spyOn(ctx.strategy, 'executePromptStreaming')
         .mockImplementation(async (_prompt, _model, chunk) => turn.respond(chunk, 'same answer as the decoy'));
       let actualReply: StoredMessage | undefined;
+      let decoyReply: StoredMessage | undefined;
       let atStreamEnd: ReturnType<MessageStoreService['getCommittedRequestState']>;
+      const updateState = store.updateRequestState.bind(store);
+      spyOn(store, 'updateRequestState').mockImplementation((id, state, link) => {
+        if (id === requestId && state === 'completed') {
+          actualReply = store.all().find((row) => row.role === 'assistant');
+          decoyReply = store.add('assistant', 'same answer as the decoy');
+        }
+        return updateState(id, state, link);
+      });
       const events: Array<{ type: string; data: Record<string, unknown> }> = [];
       ctx.outbound$.subscribe((event) => {
         events.push(event);
         if (event.type === WS_EVENT.STREAM_END) {
-          actualReply = store.all().find((row) => row.role === 'assistant');
           atStreamEnd = store.getCommittedRequestState(requestId, generation);
-          store.add('assistant', 'same answer as the decoy');
         }
       });
 
@@ -441,10 +448,11 @@ describe('OrchestratorService', () => {
         turn.finish();
       }
       await waitForBackgroundTasks();
-      expect(atStreamEnd!).toEqual({ requestId, executionState: 'running', replyMessageId: null });
-      expect(actualReply).toBeDefined();
-      expectDurableReply(store, requestId, generation, actualReply!);
-      expect(store.all().at(-1)?.id).not.toBe(actualReply!.id);
+      if (!actualReply || !decoyReply) throw new Error('Expected both the finalizer reply and the decoy');
+      expect(atStreamEnd).toEqual({ requestId, executionState: 'completed', replyMessageId: actualReply.id });
+      expectDurableReply(store, requestId, generation, actualReply);
+      expect(store.all().at(-1)?.id).toBe(decoyReply.id);
+      expect(decoyReply.id).not.toBe(actualReply.id);
       expect(await sendIdentified(fixture, requestId, generation, 'ordinary turn')).toMatchObject({
         accepted: true, resolution: 'started', messageId: requestId, executionState: 'completed',
       });
@@ -787,7 +795,11 @@ describe('OrchestratorService', () => {
       expect(restarted.strategyCalls.map(call => call.prompt)).toEqual(['locally pending']);
       expect(restarted.messageStore.getById(localReply.id)).toEqual(localReply);
       expect(restarted.messageStore.getById(remote.id)).toEqual(remote);
-      expectDurableReply(restarted.messageStore, pending, generation, 'test response');
+      const recoveredReply = restarted.messageStore.all().find(row => row.role === 'assistant' && row.replyRequestId === pending);
+      if (!recoveredReply) throw new Error('Expected an attributed reply from the recovered turn');
+      expect(recoveredReply.body).toBe(localReply.body);
+      expect(recoveredReply.id).not.toBe(localReply.id);
+      expectDurableReply(restarted.messageStore, pending, generation, recoveredReply);
     });
 
     test('recovery dispatches pending work in an idle explicit conversation while another is running', async () => {
@@ -1186,6 +1198,11 @@ describe('OrchestratorService', () => {
     expect(await orch.sendMessageFromApi('extract', 'default', undefined, undefined, 'steer', id, generation, responseFormat)).toMatchObject({ accepted: true });
     expect(ctx.queuedTurns).toHaveLength(1);
     expect(await orch.sendMessageFromApi('extract', 'default', undefined, undefined, 'steer', id, generation, { ...responseFormat, schema: { type: 'object' } })).toMatchObject({ error: 'REQUEST_ID_CONFLICT' });
+    const { type, ...schemaWithoutType } = responseFormat.schema;
+    const reorderedSchema = { ...schemaWithoutType, type };
+    expect(reorderedSchema).toEqual(responseFormat.schema);
+    expect(await orch.sendMessageFromApi('extract', 'default', undefined, undefined, 'steer', id, generation,
+      { ...responseFormat, schema: reorderedSchema })).toMatchObject({ error: 'REQUEST_ID_CONFLICT' });
     spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_p, _m, _chunk, callbacks, _system, options) => {
       expect(options?.responseFormat).toEqual(responseFormat);
       callbacks?.onStructuredOutput?.({ answer: 'queued' });
@@ -1802,6 +1819,25 @@ describe('OrchestratorService', () => {
     expect(promptBuilds.at(-1)?.imageUrls).toEqual(message?.imageUrls);
   });
 
+  test('retains the latest 1000 validation rejections in memory without admitting them', async () => {
+    const { orch, messageStore } = await createOrchestrator();
+    const generation = messageStore.deliveryGeneration();
+    const oldest = randomUUID();
+    const newest = randomUUID();
+    const reject = (id: string, files = ['missing.txt']) =>
+      orch.sendMessageFromApi('', 'default', undefined, files, 'reject', id, generation);
+    const original = { accepted: false, error: 'Uploaded file not found' };
+    const conflict = { accepted: false, error: 'REQUEST_ID_CONFLICT' };
+    expect(await reject(oldest)).toEqual(original);
+    for (let index = 0; index < 999; index += 1) await reject(randomUUID());
+    expect(await reject(oldest, ['other.txt'])).toEqual(conflict);
+    expect(await reject(newest)).toEqual(original);
+    expect(await reject(oldest, ['other.txt'])).toEqual(original);
+    expect(await reject(newest, ['other.txt'])).toEqual(conflict);
+    expect(messageStore.getCommittedRequestState(oldest, generation)).toBeUndefined();
+    expect(messageStore.getCommittedRequestState(newest, generation)).toBeUndefined();
+  });
+
   test('queue insertion and cancellation advance live snapshot revisions', async () => {
     const { orch, ctx, sessionRegistry } = await createOrchestrator();
     ctx.isProcessing = true;
@@ -2328,7 +2364,7 @@ describe('OrchestratorService', () => {
     });
   }
 
-  test('sendMessageFromApi steer policy uses provider steer when available', async () => {
+  test('sendMessageFromApi queues the full steer when the provider does not handle it', async () => {
     const { orch, ctx } = await createOrchestrator();
     ctx.isAuthenticated = true;
     orch.isAuthenticated = true;
@@ -2350,9 +2386,11 @@ describe('OrchestratorService', () => {
 
     expect(result.accepted).toBe(true);
     expect(result.resolvedPolicy).toBe('steer');
+    expect(result.resolution).toBe('queued');
+    expect(result.fallbackReason).toBe('steer_queued');
     expect(steered).toBe('steer me');
     expect(ctx.queuedTurns).toHaveLength(1);
-    expect(ctx.queuedTurns[0]?.text).toBe('');
+    expect(ctx.queuedTurns[0]?.text).toBe('steer me');
   });
 
   test('sendMessageFromApi steer policy does not enqueue an empty turn when provider handled steering', async () => {

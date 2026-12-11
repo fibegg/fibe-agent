@@ -20,6 +20,8 @@ import { consumeGreeting } from '../postmessage-greeting';
 import { CHAT_STATES } from '../chat/chat-state';
 import { olderRuntimeConfig, replyLinkRuntimeConfig } from '../chat/reply-link.fixtures';
 
+vi.mock('../terminal/terminal-panel', () => ({ TerminalPanel: () => null }));
+
 vi.mock('../chat/use-local-stt', () => ({
   useLocalStt: vi.fn().mockReturnValue({
     isTranscribing: false,

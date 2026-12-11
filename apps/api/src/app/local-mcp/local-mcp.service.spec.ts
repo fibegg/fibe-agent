@@ -204,6 +204,7 @@ describe('LocalMcpService', () => {
     expect(ev?.data['placeholder']).toBe('e.g. Alice');
     if (!ev) throw new Error('Missing event');
     const questionId = ev.data['questionId'] as string;
+    expect(ev.data).toMatchObject({ kind: 'question', promptId: questionId });
     svc.resolveQuestion(questionId, { answer: 'Bob' });
     const res = await promise;
     expect(res.ok).toBe(true);
@@ -253,13 +254,31 @@ describe('LocalMcpService', () => {
 
   test('ask_user times out after askTimeoutMs', async () => {
     const { svc } = makeService(50);
-    const res = await svc.handleToolCall({
+    const waiting = svc.handleToolCall({
       requestId: 'rt1',
       tool: LOCAL_TOOL.ASK_USER,
       args: { question: 'Still there?' },
     });
+    const [prompt] = svc.pendingPrompts('default');
+    const res = await waiting;
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/Timed out/);
+    expect(svc.pendingPrompts('default')).toEqual([]);
+    expect(() => svc.resolveQuestion(prompt.promptId, { answer: 'Too late' })).toThrow(ConflictException);
+  });
+
+  test('shutdown drops pending prompts and a new runtime starts with none', async () => {
+    const { svc } = makeService(5000);
+    const waiting = svc.handleToolCall({
+      requestId: 'shutdown', tool: LOCAL_TOOL.CONFIRM_ACTION, args: { message: 'Continue?' },
+    });
+    const [prompt] = svc.pendingPrompts('default');
+    svc.onModuleDestroy();
+    expect(await waiting).toMatchObject({ ok: false, error: 'Server shutting down' });
+    expect(svc.pendingPrompts('default')).toEqual([]);
+    const restarted = makeService().svc;
+    expect(restarted.pendingPrompts('default')).toEqual([]);
+    expect(() => restarted.resolveQuestion(prompt.promptId, { confirmed: true })).toThrow(ConflictException);
   });
 
   test('confirm_action emits prompt and resolves with confirmed=false', async () => {
@@ -279,6 +298,7 @@ describe('LocalMcpService', () => {
     expect(ev?.data['confirmLabel']).toBe('Delete');
     if (!ev) throw new Error('Missing event');
     const questionId = ev.data['questionId'] as string;
+    expect(ev.data).toMatchObject({ kind: 'confirmation', promptId: questionId, cancelLabel: 'Cancel' });
     svc.resolveQuestion(questionId, { confirmed: false });
     const res = await promise;
     expect(res.ok).toBe(true);

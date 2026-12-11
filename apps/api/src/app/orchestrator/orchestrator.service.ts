@@ -1391,6 +1391,61 @@ export class OrchestratorService implements OnModuleInit {
     let replyMessage: StoredMessage | undefined;
     let accumulated = '';
     let rawReply = '';
+    const settleRun = async () => {
+      run.state = requestState;
+      this.activeRuns.delete(ctx);
+      const settledRequests = this.steeredRequests.get(ctx) ?? new Set<RequestDelivery>();
+      this.steeredRequests.delete(ctx);
+      if (primary) settledRequests.add(primary);
+      if (!isCurrent()) {
+        ctx.isProcessing = false;
+        ctx.activeResponseFormat = undefined;
+        return;
+      }
+      try {
+        for (const delivery of settledRequests) {
+          if (!isCurrent()) break;
+          if (!this.matchesReplyDelivery(ctx, delivery)) throw new StoreGenerationChangedError();
+          const link = replyMessage && delivery === primary && replyEligible
+            ? { request: delivery.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, delivery) }
+            : undefined;
+          await delivery.store.updateRequestState(delivery.id, requestState, link);
+        }
+        if (replyMessage && !settledRequests.size) await requestStore.flushCompletedTurn();
+        await requestStore.flush(true);
+        if (isCurrent()) {
+          this.conversationManager.clearTurnMarker(ctx.conversationId);
+          if (streamEnd) this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_END, streamEnd);
+        }
+      } catch (error) {
+        ctx.lastError = 'Caller request execution receipt could not be persisted';
+        this.logger.warn(`${ctx.lastError}: ${error}`);
+        if (isCurrent()) sendRunError({ message: ctx.lastError });
+      }
+      ctx.cliAbort = undefined;
+      if (isCurrent()) await this.flushStores(ctx);
+      ctx.isProcessing = false;
+      if (ctx.streamTextAccumulated.trim()) {
+        ctx.lastStreamText = ctx.streamTextAccumulated;
+        ctx.lastStreamStructuredOutput = !!ctx.activeResponseFormat;
+        ctx.lastStreamStartedAt = ctx.streamStartedAt;
+        ctx.lastStreamFinishedAt = new Date().toISOString();
+      } else {
+        ctx.lastStreamText = '';
+        ctx.lastStreamStructuredOutput = false;
+        ctx.lastStreamStartedAt = null;
+        ctx.lastStreamFinishedAt = null;
+      }
+      ctx.streamTextAccumulated = '';
+      ctx.streamStartedAt = null;
+      ctx.activeResponseFormat = undefined;
+      // Notify all sessions that no agent is running anymore (anyProcessing may now be false)
+      this.sessionRegistry.broadcast(WS_EVENT.SESSIONS_UPDATED, {
+        count: this.sessionRegistry.size,
+        anyProcessing: this.sessionRegistry.all().some((s) => s.isProcessing),
+      });
+      this.sessionRegistry.destroyIfDetachedAndIdle(ctx.sessionId);
+    };
     const finalizePlainText = () => {
       // The trigger stream can consume the inner marker before we see its framing.
       const reply = stripLeadingModeMarkers(rawReply);
@@ -1697,59 +1752,7 @@ export class OrchestratorService implements OnModuleInit {
         });
       }
     } finally {
-      run.state = requestState;
-      this.activeRuns.delete(ctx);
-      const settledRequests = this.steeredRequests.get(ctx) ?? new Set<RequestDelivery>();
-      this.steeredRequests.delete(ctx);
-      if (primary) settledRequests.add(primary);
-      if (!isCurrent()) {
-        ctx.isProcessing = false;
-        ctx.activeResponseFormat = undefined;
-        return;
-      }
-      try {
-        for (const delivery of settledRequests) {
-          if (!isCurrent()) break;
-          if (!this.matchesReplyDelivery(ctx, delivery)) throw new StoreGenerationChangedError();
-          const link = replyMessage && delivery === primary && replyEligible
-            ? { request: delivery.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, delivery) }
-            : undefined;
-          await delivery.store.updateRequestState(delivery.id, requestState, link);
-        }
-        if (replyMessage && !settledRequests.size) await requestStore.flushCompletedTurn();
-        await requestStore.flush(true);
-        if (isCurrent()) {
-          this.conversationManager.clearTurnMarker(ctx.conversationId);
-          if (streamEnd) this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_END, streamEnd);
-        }
-      } catch (error) {
-        ctx.lastError = 'Caller request execution receipt could not be persisted';
-        this.logger.warn(`${ctx.lastError}: ${error}`);
-        if (isCurrent()) sendRunError({ message: ctx.lastError });
-      }
-      ctx.cliAbort = undefined;
-      if (isCurrent()) await this.flushStores(ctx);
-      ctx.isProcessing = false;
-      if (ctx.streamTextAccumulated.trim()) {
-        ctx.lastStreamText = ctx.streamTextAccumulated;
-        ctx.lastStreamStructuredOutput = !!ctx.activeResponseFormat;
-        ctx.lastStreamStartedAt = ctx.streamStartedAt;
-        ctx.lastStreamFinishedAt = new Date().toISOString();
-      } else {
-        ctx.lastStreamText = '';
-        ctx.lastStreamStructuredOutput = false;
-        ctx.lastStreamStartedAt = null;
-        ctx.lastStreamFinishedAt = null;
-      }
-      ctx.streamTextAccumulated = '';
-      ctx.streamStartedAt = null;
-      ctx.activeResponseFormat = undefined;
-      // Notify all sessions that no agent is running anymore (anyProcessing may now be false)
-      this.sessionRegistry.broadcast(WS_EVENT.SESSIONS_UPDATED, {
-        count: this.sessionRegistry.size,
-        anyProcessing: this.sessionRegistry.all().some((s) => s.isProcessing),
-      });
-      this.sessionRegistry.destroyIfDetachedAndIdle(ctx.sessionId);
+      await settleRun();
     }
   }
 

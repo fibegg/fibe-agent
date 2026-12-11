@@ -33,7 +33,7 @@ describe('AvatarConfigProvider', () => {
           </AvatarConfigProvider>,
         );
 
-        await act(async () => {});
+        await act(async () => { await Promise.resolve(); });
 
         expect(fetchMock).toHaveBeenCalledWith('/api/runtime-config');
         expect(json).toHaveBeenCalledOnce();

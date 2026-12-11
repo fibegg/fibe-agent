@@ -40,7 +40,7 @@ describe('ChatSettingsModal', () => {
       static override createObjectURL = createObjectURL;
       static override revokeObjectURL = revokeObjectURL;
     });
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     const consoleError = vi.spyOn(console, 'error');
 
     try {
