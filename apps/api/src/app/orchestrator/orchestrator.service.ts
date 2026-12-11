@@ -1658,8 +1658,8 @@ export class OrchestratorService implements OnModuleInit {
         try {
           const store = this.stores(ctx).messageStore;
           const delivery = id === requestMessageId ? reply?.owner : execution?.steers.get(id);
-          const link = replyMessage && delivery?.store === store && this.matchesReplyDelivery(ctx, delivery)
-            ? { request: delivery.metadata, message: replyMessage }
+          const link = replyMessage && delivery?.store === store
+            ? { request: delivery.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, delivery) }
             : undefined;
           await store.updateRequestState(id, requestState, link);
         } catch {

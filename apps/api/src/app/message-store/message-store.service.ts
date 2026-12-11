@@ -51,6 +51,12 @@ export interface StoredApiRequest {
   replyMessageId?: string;
 }
 
+export interface CommittedRequestState {
+  requestId: string;
+  executionState: StoredApiRequest['state'];
+  replyMessageId: string | null;
+}
+
 /** Alias for consumers that import the story-entry type from this module. */
 export type StoredStoryEntry = StoryEntry;
 
@@ -80,6 +86,7 @@ export class MessageStoreService implements OnModuleDestroy {
       () => this.messages,
       this.config.getEncryptionKey(),
       200, // debounce: rapid successive writes coalesce into one atomic flush
+      true, // keep request-state reads on the prior snapshot during publication
     );
 
     if (existsSync(this.storePath)) {
@@ -109,6 +116,35 @@ export class MessageStoreService implements OnModuleDestroy {
   /** O(1) lookup by ID. */
   getById(id: string): StoredMessage | undefined {
     return this.indexById.get(id);
+  }
+
+  /** Reads the active conversation's acknowledged history without creating a delivery scope. */
+  getCommittedRequestState(requestId: string, storeGeneration: string): CommittedRequestState | undefined {
+    requestId = requestId.toLowerCase();
+    if (!this.matchesGeneration(storeGeneration)) return undefined;
+    const live = this.indexById.get(requestId);
+    if (live?.role !== 'user' || live.apiRequest?.storeGeneration !== storeGeneration) return undefined;
+
+    const data = this.jsonWriter.readCommittedContents();
+    if (data === undefined) return undefined;
+    const history: StoredMessage[] = JSON.parse(decryptData(data, this.config.getEncryptionKey()));
+    if (!Array.isArray(history)) return undefined;
+    const saved = history.find(message => message?.id === requestId);
+    const receipt = saved?.apiRequest;
+    if (saved?.role !== 'user' || saved.created_at !== live.created_at ||
+        receipt?.storeGeneration !== storeGeneration || receipt.fingerprint !== live.apiRequest.fingerprint) return undefined;
+
+    const executionState = receipt.state;
+    let replyMessageId: string | null = null;
+    if ((executionState === 'completed' || executionState === 'failed') && receipt.replyMessageId) {
+      const activeReply = this.indexById.get(receipt.replyMessageId);
+      const savedReply = history.find(message => message?.id === receipt.replyMessageId);
+      if (activeReply?.role === 'assistant' && savedReply?.role === 'assistant' &&
+          activeReply.created_at === savedReply.created_at && activeReply.body === savedReply.body) {
+        replyMessageId = savedReply.id;
+      }
+    }
+    return { requestId, executionState, replyMessageId };
   }
 
   /** Only explicit delivery admission creates this metadata; history stays an array. */
@@ -315,7 +351,7 @@ export class MessageStoreService implements OnModuleDestroy {
   async updateRequestState(
     id: string,
     state: StoredApiRequest['state'],
-    reply?: { request: StoredApiRequest; message: StoredMessage },
+    reply?: { request: StoredApiRequest; message: StoredMessage; isCurrent: () => boolean },
   ): Promise<void> {
     const request = this.indexById.get(id)?.apiRequest;
     if (!request) {
@@ -323,27 +359,28 @@ export class MessageStoreService implements OnModuleDestroy {
       return;
     }
     if (state === 'running') this.assertGeneration(request.storeGeneration);
-    const previous = request.state;
-    const previousReply = request.replyMessageId;
-    request.state = state;
-    if ((state === 'completed' || state === 'failed') && reply?.request === request &&
-        reply.message.role === 'assistant' && this.indexById.get(reply.message.id) === reply.message) {
-      request.replyMessageId = reply.message.id;
-    } else if (state !== previous) {
-      delete request.replyMessageId;
-    }
-    this.jsonWriter.schedule();
-    try {
-      await this.flush(true);
+    this.jsonWriter.scheduleCheckpoint(() => {
+      if (this.indexById.get(id)?.apiRequest !== request) return;
       if (state === 'running') {
         this.assertGeneration(request.storeGeneration);
-        if (this.indexById.get(id)?.apiRequest !== request) throw new StoreGenerationChangedError();
       }
-    } catch (error) {
-      request.state = previous;
-      if (previousReply === undefined) delete request.replyMessageId;
-      else request.replyMessageId = previousReply;
-      throw error;
+      const previous = request.state;
+      const previousReply = request.replyMessageId;
+      const link = (state === 'completed' || state === 'failed') && reply?.request === request &&
+        reply.message.role === 'assistant' && this.indexById.get(reply.message.id) === reply.message && reply.isCurrent();
+      request.state = state;
+      if (link) request.replyMessageId = reply.message.id;
+      else if (state !== previous) delete request.replyMessageId;
+      return () => {
+        request.state = previous;
+        if (previousReply === undefined) delete request.replyMessageId;
+        else request.replyMessageId = previousReply;
+      };
+    });
+    await this.flush(true);
+    if (state === 'running') {
+      this.assertGeneration(request.storeGeneration);
+      if (this.indexById.get(id)?.apiRequest !== request) throw new StoreGenerationChangedError();
     }
   }
 
