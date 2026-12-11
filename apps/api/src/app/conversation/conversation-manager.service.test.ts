@@ -143,6 +143,27 @@ describe('ConversationManagerService', () => {
     return { id, requestId, generation, bundle };
   }
 
+  test('a recreated conversation cannot link a request from the deleted conversation', async () => {
+    const manager = createManager();
+    const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
+    try {
+      expect(manager.delete(id)).toBe(true);
+      expect(manager.get(id)).toBeUndefined();
+      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
+
+      manager.createWithId(id);
+      const recreated = manager.get(id)!.messageStore;
+      const newGeneration = recreated.deliveryGeneration();
+      expect(newGeneration).not.toBe(generation);
+      expect(recreated.all()).toEqual([]);
+      expect(recreated.getCommittedRequestState(requestId, generation)).toBeUndefined();
+      expect(recreated.getCommittedRequestState(requestId, newGeneration)).toBeUndefined();
+    } finally {
+      await bundle.messageStore.onModuleDestroy();
+      await manager.onModuleDestroy();
+    }
+  });
+
   test('delete invalidates the old delivery before reuse even when cleanup and tombstone writes fail', async () => {
     const manager = createManager();
     const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
@@ -184,9 +205,13 @@ describe('ConversationManagerService', () => {
     const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
     const directory = manager.dataDirFor(id);
     const history = readFileSync(join(directory, 'messages.json'), 'utf8');
+    const generationPath = join(directory, 'message-store-generation.json');
+    const savedGeneration = readFileSync(generationPath, 'utf8');
+    const conversations = structuredClone(manager.list());
+    const messages = structuredClone(bundle.messageStore.all());
     const open = fs.openSync;
     const invalidateFault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
-      if (typeof path === 'string' && path.startsWith(join(directory, 'message-store-generation.json.'))) {
+      if (typeof path === 'string' && path.startsWith(`${generationPath}.`)) {
         throw new Error('generation invalidation failed');
       }
       return open(path, flags, mode);
@@ -194,8 +219,11 @@ describe('ConversationManagerService', () => {
     try {
       expect(manager.delete(id)).toBe(false);
       expect(manager.get(id)).toBe(bundle);
+      expect(manager.list()).toEqual(conversations);
+      expect(bundle.messageStore.all()).toEqual(messages);
       expect(bundle.messageStore.matchesGeneration(generation)).toBe(true);
       expect(readFileSync(join(directory, 'messages.json'), 'utf8')).toBe(history);
+      expect(readFileSync(generationPath, 'utf8')).toBe(savedGeneration);
       expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
     } finally {
       invalidateFault.mockRestore();
