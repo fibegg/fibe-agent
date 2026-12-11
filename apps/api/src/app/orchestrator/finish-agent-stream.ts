@@ -1,5 +1,5 @@
 import type { ActivityStoreService } from '../activity-store/activity-store.service';
-import type { MessageStoreService } from '../message-store/message-store.service';
+import type { MessageStoreService, StoredMessage } from '../message-store/message-store.service';
 import type { ModelStoreService } from '../model-store/model-store.service';
 import type { FibeSyncService } from '../fibe-sync/fibe-sync.service';
 import { DEFAULT_PROVIDER } from '../strategies/strategy-registry.service';
@@ -16,6 +16,7 @@ export interface FinishAgentStreamDeps {
   clearLastStreamUsage: () => void;
   clearReasoningText: () => void;
   conversationId?: string;
+  replyRequestId?: string;
 }
 
 export function finishAgentStream(
@@ -25,15 +26,13 @@ export function finishAgentStream(
   step: ThinkingStep,
   usage?: TokenUsage,
   structuredOutput?: unknown,
-): void {
+): StoredMessage {
   const finalText = accumulated || 'The agent produced no visible output.';
   const storedModel = (deps.modelStore.get() || '').trim();
   const model = storedModel || process.env.AGENT_PROVIDER || DEFAULT_PROVIDER;
-  if (structuredOutput !== undefined) {
-    deps.messageStore.add('assistant', finalText, undefined, model, undefined, undefined, undefined, structuredOutput);
-  } else {
-    deps.messageStore.add('assistant', finalText, undefined, model);
-  }
+  const message = structuredOutput !== undefined || deps.replyRequestId
+    ? deps.messageStore.add('assistant', finalText, undefined, model, undefined, undefined, undefined, structuredOutput, deps.replyRequestId)
+    : deps.messageStore.add('assistant', finalText, undefined, model);
   void deps.fibeSync.syncMessages(() => JSON.stringify(deps.messageStore.all()), deps.conversationId);
   deps.send(WS_EVENT.THINKING_STEP, {
     id: stepId,
@@ -54,4 +53,5 @@ export function finishAgentStream(
   void deps.fibeSync.syncActivity(() => JSON.stringify(deps.activityStore.all()), deps.conversationId);
   deps.clearLastStreamUsage();
   deps.clearReasoningText();
+  return message;
 }

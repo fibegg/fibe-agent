@@ -2,7 +2,7 @@ import type { ResponseFormat } from '@shared/response-format';
 import type { AttachmentMetadata } from '@shared/types';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ConfigService } from '../config/config.service';
 import { SequentialJsonWriter } from '../persistence/sequential-json-writer';
@@ -29,6 +29,7 @@ export interface StoredMessage {
   attachmentFilenames?: string[];
   attachments?: AttachmentMetadata[];
   apiRequest?: StoredApiRequest;
+  replyRequestId?: string;
 }
 
 /** Delivery identity on the existing user message; ordinary chat rows omit it. */
@@ -47,6 +48,7 @@ export interface StoredApiRequest {
     executionState?: StoredApiRequest['state']; queueCount?: number; error?: string; reason?: string;
   };
   state: 'pending' | 'running' | 'completed' | 'failed' | 'outcome_unknown';
+  replyMessageId?: string;
 }
 
 /** Alias for consumers that import the story-entry type from this module. */
@@ -138,6 +140,19 @@ export class MessageStoreService implements OnModuleDestroy {
     this.assertGeneration(request.storeGeneration);
   }
 
+  /** An ordinary turn can start before any delivery generation exists. */
+  captureReplyScope(): { directory: string; generation?: string } | undefined {
+    try {
+      const directory = statSync(dirname(this.storePath), { bigint: true });
+      return {
+        directory: `${directory.dev}:${directory.ino}:${directory.birthtimeNs}`,
+        generation: this.readGeneration(),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
   private readGeneration(): string | undefined {
     if (!existsSync(this.generationPath)) return undefined;
     const metadata = JSON.parse(readFileSync(this.generationPath, 'utf8'));
@@ -183,6 +198,7 @@ export class MessageStoreService implements OnModuleDestroy {
     request?: { id: string; metadata: StoredApiRequest },
     attachments?: AttachmentMetadata[],
     structuredOutput?: unknown,
+    replyRequestId?: string,
   ): StoredMessage {
     if (request && this.indexById.has(request.id)) throw new Error('request message already exists');
     const msg: StoredMessage = {
@@ -198,6 +214,7 @@ export class MessageStoreService implements OnModuleDestroy {
     if (model) msg.model = model;
     if (attachmentFilenames?.length)
       msg.attachmentFilenames = attachmentFilenames;
+    if (role === 'assistant' && replyRequestId) msg.replyRequestId = replyRequestId;
 
     this.messages.push(msg);
     this.indexById.set(msg.id, msg);
@@ -295,7 +312,11 @@ export class MessageStoreService implements OnModuleDestroy {
     await this.flush(true);
   }
 
-  async updateRequestState(id: string, state: StoredApiRequest['state']): Promise<void> {
+  async updateRequestState(
+    id: string,
+    state: StoredApiRequest['state'],
+    reply?: { request: StoredApiRequest; message: StoredMessage },
+  ): Promise<void> {
     const request = this.indexById.get(id)?.apiRequest;
     if (!request) {
       if (state === 'running') throw new StoreGenerationChangedError();
@@ -303,7 +324,14 @@ export class MessageStoreService implements OnModuleDestroy {
     }
     if (state === 'running') this.assertGeneration(request.storeGeneration);
     const previous = request.state;
+    const previousReply = request.replyMessageId;
     request.state = state;
+    if ((state === 'completed' || state === 'failed') && reply?.request === request &&
+        reply.message.role === 'assistant' && this.indexById.get(reply.message.id) === reply.message) {
+      request.replyMessageId = reply.message.id;
+    } else if (state !== previous) {
+      delete request.replyMessageId;
+    }
     this.jsonWriter.schedule();
     try {
       await this.flush(true);
@@ -313,6 +341,8 @@ export class MessageStoreService implements OnModuleDestroy {
       }
     } catch (error) {
       request.state = previous;
+      if (previousReply === undefined) delete request.replyMessageId;
+      else request.replyMessageId = previousReply;
       throw error;
     }
   }
