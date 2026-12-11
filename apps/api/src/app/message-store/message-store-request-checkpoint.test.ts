@@ -281,12 +281,18 @@ test('a proof is published after all directory operations that could reject the 
   const { generation, reply, settle } = await admit(store);
   const sidecar = join(dir, 'message-store-generation.json');
   const priorProof = fs.readFileSync(sidecar, 'utf8');
+  const priorPublication = JSON.parse(priorProof).publication;
   const open = fs.openSync;
+  let recoveryGuardSeen = false;
   let proofExposed = false;
   const fault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
     if (path === dir) {
       const sidecarContents = fs.readFileSync(sidecar, 'utf8');
-      if (sidecarContents !== priorProof && JSON.parse(sidecarContents).publication) {
+      const current = JSON.parse(sidecarContents);
+      if (current.unconfirmed === true) {
+        expect(current.publication).toEqual(priorPublication);
+        recoveryGuardSeen = true;
+      } else if (sidecarContents !== priorProof && current.publication) {
         proofExposed = true;
         throw new Error('directory open failed after proof rename');
       }
@@ -298,6 +304,7 @@ test('a proof is published after all directory operations that could reject the 
   });
   try { await settle(); }
   finally { fault.mockRestore(); }
+  expect(recoveryGuardSeen).toBe(true);
   expect(proofExposed).toBe(false);
   expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
   const reopened = openStore(dir);

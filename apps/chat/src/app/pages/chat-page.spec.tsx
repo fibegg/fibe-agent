@@ -529,22 +529,23 @@ describe('ChatPage', () => {
   });
 
   it('keeps the next socket row when a marked stream completes', async () => {
-    let socket: { onmessage: ((event: MessageEvent) => void) | null } | undefined;
+    let deliverMessage: ((event: MessageEvent) => void) | undefined;
     vi.stubGlobal('WebSocket', class {
       static OPEN = 1;
       readyState = 1;
       close = vi.fn();
       send = vi.fn();
       onmessage: ((event: MessageEvent) => void) | null = null;
-      constructor() { socket = this; }
+      constructor() { deliverMessage = (event) => this.onmessage?.(event); }
     });
     const actual = await vi.importActual<typeof import('../chat/use-chat-websocket')>('../chat/use-chat-websocket');
     await vi.mocked(useChatWebSocket).withImplementation(actual.useChatWebSocket, async () => {
       await act(async () => { render(<ChatPage />, { wrapper }); });
-      const data = vi.mocked(useChatInitialData).mock.results.at(-1)!.value;
+      const data: ReturnType<typeof useChatInitialData> | undefined = vi.mocked(useChatInitialData).mock.results.at(-1)?.value;
+      if (!data) throw new Error('Chat history fixture did not initialize');
       const setMessages = vi.mocked(data.setMessages).mockClear();
       const emit = (event: Record<string, unknown>) => {
-        socket?.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }));
+        deliverMessage?.(new MessageEvent('message', { data: JSON.stringify(event) }));
       };
       const reply = '{"count":3}';
       act(() => {

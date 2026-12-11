@@ -191,6 +191,25 @@ describe('ConversationManagerService', () => {
     expect(JSON.parse(readFileSync(join(root, 'index.json'), 'utf8')).map((row: { id: string }) => row.id)).toEqual(expect.arrayContaining(ids));
   });
 
+  test('allows distinct case variants on a case-sensitive volume and rejects a physical alias', async () => {
+    const manager = createManager();
+    const upper = 'Case-Thread';
+    const lower = upper.toLowerCase();
+    try {
+      expect(manager.createWithId(upper).id).toBe(upper);
+      if (existsSync(manager.dataDirFor(lower))) {
+        expect(() => manager.createWithId(lower)).toThrow('directory is already in use');
+      } else {
+        expect(manager.createWithId(lower).id).toBe(lower);
+        expect(manager.get(lower)).not.toBe(manager.get(upper));
+      }
+      const alias = 'thread-alias';
+      fs.symlinkSync(manager.dataDirFor(upper), manager.dataDirFor(alias), 'dir');
+      expect(() => manager.createWithId(alias)).toThrow('directory is already in use');
+      expect(manager.get(alias)).toBeUndefined();
+    } finally { await manager.onModuleDestroy(); }
+  });
+
   test('does not append a resend notice for an identified turn already settled on disk', async () => {
     const manager = createManager();
     const { id, requestId, generation, bundle } = await createLinkedConversation(manager);

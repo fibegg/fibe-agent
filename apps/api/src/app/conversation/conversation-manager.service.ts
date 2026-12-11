@@ -284,8 +284,8 @@ export class ConversationManagerService implements OnModuleDestroy {
   private async retireBundle(id: string, beforeCleanup?: () => void): Promise<string | undefined> {
     const bundle = this.bundles.get(id);
     if (!bundle || this.retiring.has(id)) return undefined;
-    const retirement = Promise.withResolvers<void>();
-    this.retiring.set(id, retirement.promise);
+    let finishRetirement!: () => void;
+    this.retiring.set(id, new Promise<void>(resolve => { finishRetirement = resolve; }));
     const dir = this.convDir(id);
     const parent = dirname(dir);
     const retired = join(parent, `${this.retiredPrefix(id)}${randomUUID()}`);
@@ -326,7 +326,7 @@ export class ConversationManagerService implements OnModuleDestroy {
         bundle.activityStore.resume();
       }
       this.retiring.delete(id);
-      retirement.resolve();
+      finishRetirement();
     }
   }
 

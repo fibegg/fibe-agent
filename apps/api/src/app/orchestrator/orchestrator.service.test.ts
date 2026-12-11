@@ -12,7 +12,7 @@ import { OrchestratorService } from './orchestrator.service';
 import { AgentController } from '../agent/agent.controller';
 import { SessionContext } from './session-context';
 import { SessionRegistryService } from './session-registry.service';
-import { ActivityStoreService } from '../activity-store/activity-store.service';
+import { ActivityStoreService, type StoredActivityEntry } from '../activity-store/activity-store.service';
 import { MessageStoreService, toPublicMessage, type StoredMessage } from '../message-store/message-store.service';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
@@ -108,6 +108,7 @@ describe('OrchestratorService', () => {
     beforeStrategyResponse?: () => Promise<void>;
     realConversationManager?: boolean;
     hydratedMessages?: StoredMessage[];
+    hydratedActivity?: StoredActivityEntry[];
   };
 
   async function createOrchestrator(
@@ -146,7 +147,7 @@ describe('OrchestratorService', () => {
       getDefaultModel: () => '',
       getDefaultEffort: () => 'max',
       isGemmaRouterEnabled: () => false,
-      isFibeHydrateEnabled: () => !!options.hydratedMessages,
+      isFibeHydrateEnabled: () => !!(options.hydratedMessages || options.hydratedActivity),
     };
     const activityStore = new ActivityStoreService(config as never);
     lastActivityStore = activityStore;
@@ -234,7 +235,10 @@ describe('OrchestratorService', () => {
       syncActivity: (getContent: () => string) => {
         syncActivityContents.push(getContent());
       },
-      hydrate: async (key: string) => key === 'messages' && options.hydratedMessages ? JSON.stringify(options.hydratedMessages) : null,
+      hydrate: async (key: string) => {
+        const rows = key === 'messages' ? options.hydratedMessages : key === 'activity' ? options.hydratedActivity : undefined;
+        return rows ? JSON.stringify(rows) : null;
+      },
     } as unknown as import('../fibe-sync/fibe-sync.service').FibeSyncService;
     const promptBuilds: Array<{
       text: string;
@@ -790,6 +794,34 @@ describe('OrchestratorService', () => {
       expectDurableReply(store, late, generation, 'late queue reply');
     });
 
+    test('a detached busy session settles its active and queued identified replies before destruction', async () => {
+      const fixture = await createOrchestrator();
+      const { ctx, sessionRegistry, messageStore: store, waitForBackgroundTasks } = fixture;
+      const active = pauseTurn();
+      const owner = randomUUID();
+      const queued = randomUUID();
+      const generation = store.deliveryGeneration();
+      const execute = spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+        if (prompt === 'active') return active.respond(chunk, 'active reply');
+        chunk('queued reply');
+      });
+      try {
+        await sendIdentified(fixture, owner, generation, 'active');
+        await active.started;
+        expect(await sendIdentified(fixture, queued, generation, 'queued', 'queue')).toMatchObject({ resolution: 'queued' });
+        sessionRegistry.detach(ctx.sessionId);
+        expect(sessionRegistry.get(ctx.sessionId)).toBe(ctx);
+        expect(ctx.isClientConnected).toBe(false);
+        expectState(store, owner, generation, 'running');
+        expectState(store, queued, generation, 'pending');
+      } finally { active.finish(); }
+      await waitForBackgroundTasks();
+      expect(execute).toHaveBeenCalledTimes(2);
+      expectDurableReply(store, owner, generation, 'active reply');
+      expectDurableReply(store, queued, generation, 'queued reply');
+      expect(sessionRegistry.get(ctx.sessionId)).toBeUndefined();
+    });
+
     test('startup hydration preserves omitted local rows before recovering a pending send', async () => {
       const first = await createOrchestrator(undefined, { realConversationManager: true });
       const generation = first.messageStore.deliveryGeneration();
@@ -797,16 +829,23 @@ describe('OrchestratorService', () => {
       await sendIdentified(first, settled, generation, 'already settled');
       await first.waitForBackgroundTasks();
       const localReply = expectDurableReply(first.messageStore, settled, generation, 'test response');
+      const localActivity = first.conversationManager.activities('default')[0];
+      expect(localActivity?.id).toBeString();
       first.ctx.isProcessing = true;
       const pending = randomUUID();
       await sendIdentified(first, pending, generation, 'locally pending', 'queue');
       await first.dispose();
       const remote: StoredMessage = { id: randomUUID(), role: 'user', body: 'remote historical row', created_at: '2020-01-01T00:00:00.000Z' };
-      const restarted = await createOrchestrator(undefined, { realConversationManager: true, hydratedMessages: [remote] });
+      const remoteActivity = { id: randomUUID(), created_at: remote.created_at, story: [] };
+      const restarted = await createOrchestrator(undefined, {
+        realConversationManager: true, hydratedMessages: [remote], hydratedActivity: [remoteActivity],
+      });
       await restarted.waitForBackgroundTasks();
       expect(restarted.strategyCalls.map(call => call.prompt)).toEqual(['locally pending']);
       expect(restarted.messageStore.getById(localReply.id)).toEqual(localReply);
       expect(restarted.messageStore.getById(remote.id)).toEqual(remote);
+      expect(restarted.conversationManager.activities('default')).toContainEqual(localActivity);
+      expect(restarted.conversationManager.activities('default')).toContainEqual(remoteActivity);
       const recoveredReply = restarted.messageStore.all().find(row => row.role === 'assistant' && row.replyRequestId === pending);
       if (!recoveredReply) throw new Error('Expected an attributed reply from the recovered turn');
       expect(recoveredReply.body).toBe(localReply.body);
@@ -980,6 +1019,8 @@ describe('OrchestratorService', () => {
       expect(await second).toMatchObject({ accepted: false, error: 'REQUEST_ID_CONFLICT' });
       expect(await first).toMatchObject({ accepted: true });
       await waitForBackgroundTasks();
+      expect(await sendIdentified(fixture, id, store.deliveryGeneration(), 'first', 'reject', named))
+        .toMatchObject({ accepted: false, error: 'REQUEST_ID_CONFLICT' });
       expect(store.getById(id)).toBeUndefined();
     });
 
