@@ -72,7 +72,6 @@ export function useChatWebSocket(
   onStreamEnd?: (
     usage?: { inputTokens: number; outputTokens: number },
     model?: string,
-    structuredOutput?: boolean,
   ) => void,
   thinkingCallbacks?: ThinkingCallbacks,
   onPlaygroundChanged?: () => void,
@@ -85,7 +84,6 @@ export function useChatWebSocket(
     isProcessing: boolean;
     startedAt: string | null;
   }) => void,
-  onStructuredHistoryRefresh?: () => void,
 ): UseChatWebSocketResult {
   const navigate = useNavigate();
   const [state, setState] = useState<ChatState>(CHAT_STATES.INITIALIZING);
@@ -119,7 +117,6 @@ export function useChatWebSocket(
   const onConversationDeletedRef = useStableRef(onConversationDeleted);
   const onStreamAbortRef = useStableRef(onStreamAbort);
   const onProcessingStateRef = useStableRef(onProcessingState);
-  const onStructuredHistoryRefreshRef = useStableRef(onStructuredHistoryRefresh);
   const previousConversationIdRef = useRef(conversationId);
 
   const clearResponseTimer = useCallback(() => {
@@ -191,20 +188,16 @@ export function useChatWebSocket(
     const ws = new WebSocket(url);
     wsRef.current = ws;
     promptRefreshRef.current = null;
-    let structuredStream = false;
 
-    const refreshPrompts = async (onOpen = false) => {
+    const refreshPrompts = async () => {
       const refresh: PromptRefresh = { events: new Map(), answered: new Set() };
       promptRefreshRef.current = refresh;
       try {
         const res = await apiRequest(`/api/conversations/${encodeURIComponent(conversationId)}/live`);
         if (!res.ok) return;
-        const snapshot = await res.json() as Pick<ServerMessage, 'pendingPrompts' | 'structuredOutput' | 'isProcessing'>;
-        if (wsRef.current !== ws || promptRefreshRef.current !== refresh) return;
-        if (onOpen && snapshot.structuredOutput === true && snapshot.isProcessing === false) {
-          onStructuredHistoryRefreshRef.current?.();
-        }
-        if (!Array.isArray(snapshot.pendingPrompts)) return;
+        const snapshot = await res.json() as Pick<ServerMessage, 'pendingPrompts'>;
+        if (wsRef.current !== ws || promptRefreshRef.current !== refresh ||
+          !Array.isArray(snapshot.pendingPrompts)) return;
 
         const pendingPrompts = snapshot.pendingPrompts.filter((prompt) => {
           const id = prompt.promptId ?? prompt.questionId;
@@ -241,7 +234,7 @@ export function useChatWebSocket(
         offlineTimerRef.current = null;
       }
       setErrorMessage(null);
-      void refreshPrompts(true);
+      void refreshPrompts();
       send({ action: 'get_model' });
       send({ action: 'get_effort' });
 
@@ -338,7 +331,6 @@ export function useChatWebSocket(
         onMessageRef.current?.(d);
       },
       stream_start: (d) => {
-        structuredStream = d.structuredOutput === true;
         setErrorMessage(null);
         setState(CHAT_STATES.AWAITING_RESPONSE);
         startResponseTimer();
@@ -354,8 +346,6 @@ export function useChatWebSocket(
         thinkingRef.current?.onStreamStartData?.({ model: d.model });
       },
       stream_chunk: (d) => {
-        structuredStream ||= d.structuredOutput === true;
-        if (structuredStream) return;
         const chunk = d.text ?? '';
         onStreamChunkRef.current?.(chunk);
       },
@@ -371,11 +361,10 @@ export function useChatWebSocket(
                 outputTokens: d.usage.outputTokens,
               }
             : undefined;
-        const model = typeof d.model === 'string' ? d.model : undefined;
-        const isStructured = structuredStream || d.structuredOutput === true;
-        structuredStream = false;
-        if (isStructured) onStreamEndRef.current?.(usage, model, true);
-        else onStreamEndRef.current?.(usage, model);
+        onStreamEndRef.current?.(
+          usage,
+          typeof d.model === 'string' ? d.model : undefined,
+        );
         setState(CHAT_STATES.AUTHENTICATED);
       },
       reasoning_start: () => thinkingRef.current?.onReasoningStart?.(),
@@ -522,7 +511,6 @@ export function useChatWebSocket(
     finishProviderUsageRefresh,
     setAuthModal,
     onProcessingStateRef,
-    onStructuredHistoryRefreshRef,
     onMessageRef,
     onStreamChunkRef,
     onStreamStartRef,

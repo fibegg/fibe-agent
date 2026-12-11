@@ -181,8 +181,7 @@ describe('useChatStreaming', () => {
       'Hello',
       { inputTokens: 10, outputTokens: 5 },
       'claude-3',
-      null,
-      undefined
+      null
     );
   });
 
@@ -202,7 +201,7 @@ describe('useChatStreaming', () => {
     });
 
     expect(window.sessionStorage.getItem('fibe-agent:stream-draft:conversation:abc')).toBeNull();
-    expect(onStreamEndCallback).toHaveBeenCalledWith('Done', undefined, undefined, null, undefined);
+    expect(onStreamEndCallback).toHaveBeenCalledWith('Done', undefined, undefined, null);
   });
 
   it('handleStreamEnd passes model from handleStreamStart', () => {
@@ -220,7 +219,7 @@ describe('useChatStreaming', () => {
       result.current.handleStreamEnd(undefined, undefined);
     });
 
-    expect(onStreamEndCallback).toHaveBeenCalledWith('World', undefined, undefined, 'gpt-4', undefined);
+    expect(onStreamEndCallback).toHaveBeenCalledWith('World', undefined, undefined, 'gpt-4');
   });
 
   it('handleStreamStart cancels pending rAF', () => {

@@ -264,7 +264,7 @@ Live snapshots and `stream_start`, `stream_chunk`, and `stream_end` events also 
 
 A client rendering structured responses should not display `streamText` or `stream_chunk.text` as prose when this flag is `true`; those strings contain the serialized final JSON. Use the existing `structured_output.output` event or fetch the persisted message's `structuredOutput` after `stream_end` and on reconnect. The event payload, JSON text, and message-history representation are unchanged. The `structured_output` event itself has no replay cursor or message identity; reconcile rendered messages using persisted history IDs. Older runtimes may omit the flag.
 
-Web chat skips marked structured chunks and reloads history at the marked end or when the opening live snapshot retains a completed structured stream. It renders a saved display answer's Markdown `text`, or shows another saved structured value as JSON code. For example, this history row is rendered from `structuredOutput` using its saved message ID.
+Live web chat consumes marked chunks through its existing text stream and appends the completed reply to the current message list. When loading saved history, it renders a display answer's Markdown `text` or shows another saved structured value as JSON code. For example, this history row is rendered from `structuredOutput` using its saved message ID.
 
 ```json
 [{"id":"a9999999-9999-4999-8999-999999999999","role":"assistant","body":"{\"count\":3}","created_at":"2026-12-11T12:05:00.000Z","model":"openai-codex","structuredOutput":{"count":3}}]

@@ -18,6 +18,7 @@ import { useConversations } from '../chat/use-conversations';
 import { useAgentFiles } from '../chat/use-agent-files';
 import { consumeGreeting } from '../postmessage-greeting';
 import { CHAT_STATES } from '../chat/chat-state';
+import type { ChatListItem } from '../chat/message-list';
 import { olderRuntimeConfig, replyLinkRuntimeConfig } from '../chat/reply-link.fixtures';
 
 vi.mock('../terminal/terminal-panel', () => ({ TerminalPanel: () => null }));
@@ -527,15 +528,42 @@ describe('ChatPage', () => {
     expect(send).toHaveBeenCalledWith({ action: 'confirm_action_response', questionId: 'stable-prompt', promptId: 'stable-prompt', confirmed: true });
   });
 
-  it('reloads saved history at the end of a structured turn without appending a local prose bubble', async () => {
-    await act(async () => { render(<ChatPage />, { wrapper }); });
-    const data = vi.mocked(useChatInitialData).mock.results.at(-1)!.value;
-    vi.mocked(data.setMessages).mockClear();
-    const callbacks = vi.mocked(useChatWebSocket).mock.calls.at(-1);
-    act(() => callbacks?.[3]?.(undefined, 'openai-codex', true));
+  it('keeps the next socket row when a marked stream completes', async () => {
+    let socket: { onmessage: ((event: MessageEvent) => void) | null } | undefined;
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor() { socket = this; }
+    });
+    const actual = await vi.importActual<typeof import('../chat/use-chat-websocket')>('../chat/use-chat-websocket');
+    await vi.mocked(useChatWebSocket).withImplementation(actual.useChatWebSocket, async () => {
+      await act(async () => { render(<ChatPage />, { wrapper }); });
+      const data = vi.mocked(useChatInitialData).mock.results.at(-1)!.value;
+      const setMessages = vi.mocked(data.setMessages).mockClear();
+      const emit = (event: Record<string, unknown>) => {
+        socket?.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }));
+      };
+      const reply = '{"count":3}';
+      act(() => {
+        emit({ type: 'stream_start', structuredOutput: true });
+        emit({ type: 'stream_chunk', structuredOutput: true, text: reply });
+        emit({ type: 'stream_end', structuredOutput: true, model: 'openai-codex' });
+        emit({ type: 'message', id: 'next-user', role: 'user', body: 'Next question' });
+      });
 
-    expect(data.loadMessages).toHaveBeenCalledOnce();
-    expect(data.setMessages).not.toHaveBeenCalled();
+      expect(data.loadMessages).not.toHaveBeenCalled();
+      const rows = setMessages.mock.calls.reduce<ChatListItem[]>(
+        (messages, [update]) => typeof update === 'function' ? update(messages) : update,
+        [],
+      );
+      expect(rows).toEqual([
+        expect.objectContaining({ role: 'assistant', body: reply }),
+        expect.objectContaining({ id: 'next-user', role: 'user', body: 'Next question' }),
+      ]);
+    });
   });
 
   it('renders the chat page when authenticated', () => {
