@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import * as fsPromises from 'node:fs/promises';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { MessageStoreService, toPublicMessage, type StoredApiRequest, type StoredMessage } from './message-store.service';
@@ -73,19 +73,14 @@ describe('MessageStoreService', () => {
       expect(history.find((row) => row.id === reply.id)).toEqual(reply);
     }
 
-    function pauseWrite(store: MessageStoreService, afterRename: boolean, failure?: Error) {
-      const writer = store['jsonWriter'] as unknown as { writeAtomically(data: string): Promise<void> };
-      const write = writer.writeAtomically.bind(writer);
-      const paused = Promise.withResolvers<void>();
+    function pauseCheckpoint(store: MessageStoreService) {
+      const writer = store['jsonWriter'];
+      const scheduleCheckpoint = writer.scheduleCheckpoint.bind(writer);
       const release = Promise.withResolvers<void>();
-      const spy = spyOn(writer, 'writeAtomically').mockImplementationOnce(async (data) => {
-        if (afterRename) await write(data);
-        paused.resolve();
-        await release.promise;
-        if (failure) throw failure;
-        if (!afterRename) await write(data);
-      });
-      return { paused: paused.promise, release: release.resolve, restore: () => spy.mockRestore() };
+      const spy = spyOn(writer, 'scheduleCheckpoint').mockImplementationOnce((write) =>
+        release.promise.then(() => scheduleCheckpoint(write)),
+      );
+      return { release: release.resolve, restore: () => spy.mockRestore() };
     }
 
     test('an admission is invisible until its initial write is acknowledged', async () => {
@@ -95,11 +90,10 @@ describe('MessageStoreService', () => {
       expect(existsSync(join(dataDir, 'message-store-generation.json'))).toBe(false);
       const generation = store.deliveryGeneration();
       const request = admit(store, generation, 'first admission');
-      const hold = pauseWrite(store, true);
-      const admission = store.flush(true);
+      const hold = pauseCheckpoint(store);
+      const admission = store.flushRequestAdmission(generation);
       try {
-        await hold.paused;
-        expect(durableHistory().some((row) => row.id === request.id)).toBe(true);
+        expect(durableHistory().some((row) => row.id === request.id)).toBe(false);
         expect(store.getById(request.id)?.apiRequest).toBe(request.metadata);
         expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
       } finally {
@@ -116,32 +110,42 @@ describe('MessageStoreService', () => {
         const store = makeService();
         const generation = store.deliveryGeneration();
         const request = admit(store, generation, 'one execution');
-        await store.flush(true);
+        await store.flushRequestAdmission(generation);
         await store.updateRequestState(request.id, 'running');
         const reply = store.add('assistant', 'exact reply', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
         const failure = outcome === 'fail' ? new Error('injected publication failure') : undefined;
-        const hold = pauseWrite(store, true, failure);
+        const hold = pauseCheckpoint(store);
+        const open = fs.openSync;
+        const openHistory = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+          if (failure && flags === 'wx' && typeof path === 'string' && path.startsWith(join(dataDir, 'messages.json.'))) {
+            throw failure;
+          }
+          return open(path, flags, mode);
+        });
         const settlement = store.updateRequestState(request.id, 'completed', {
           request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
         }).then(() => undefined, (error: unknown) => error);
         try {
-          await hold.paused;
-          expect(durableHistory().find((row) => row.id === request.id)?.apiRequest?.replyMessageId).toBe(reply.id);
+          expect(durableHistory().find((row) => row.id === request.id)?.apiRequest).toMatchObject({ state: 'running' });
+          expect(durableHistory().find((row) => row.id === request.id)?.apiRequest?.replyMessageId).toBeUndefined();
           expectState(store, request.id, generation, 'running');
         } finally {
           hold.release();
           await settlement;
           hold.restore();
+          openHistory.mockRestore();
         }
         expect(await settlement).toBe(failure);
         if (failure) {
-          expectState(store, request.id, generation, 'running');
+          expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
           expect(request.metadata.state).toBe('running');
           expect(request.metadata.replyMessageId).toBeUndefined();
           store.add('assistant', 'unrelated flush');
           await store.flush(true);
-          expectState(store, request.id, generation, 'running');
-          expect(durableHistory().find((row) => row.id === request.id)?.apiRequest?.replyMessageId).toBeUndefined();
+          expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
+          const savedRequest = durableHistory().find((row) => row.id === request.id)?.apiRequest;
+          expect(savedRequest?.state).toBe('running');
+          expect(savedRequest?.replyMessageId).toBeUndefined();
         } else {
           expectCompleted(store, generation, request.id, reply);
         }
@@ -152,23 +156,23 @@ describe('MessageStoreService', () => {
       const store = makeService();
       const generation = store.deliveryGeneration();
       const request = admit(store, generation, 'exact execution');
-      await store.flush(true);
+      await store.flushRequestAdmission(generation);
       await store.updateRequestState(request.id, 'running');
       const otherWriter = makeService();
       const reply = store.add('assistant', 'exact answer', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
-      const hold = pauseWrite(store, false);
+      const hold = pauseCheckpoint(store);
       const settlement = store.updateRequestState(request.id, 'completed', {
         request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
       });
       try {
-        await hold.paused;
+        expectState(store, request.id, generation, 'running');
         const unrelated = otherWriter.add('assistant', 'another writer’s answer');
         await otherWriter.flush(true);
         const history = durableHistory();
         expect(history.find((row) => row.id === unrelated.id)).toEqual(unrelated);
         expect(history.some((row) => row.id === reply.id)).toBe(false);
-        expectState(store, request.id, generation, 'running');
-        expectState(otherWriter, request.id, generation, 'running');
+        expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
+        expect(otherWriter.getCommittedRequestState(request.id, generation)).toBeUndefined();
       } finally {
         hold.release();
         await settlement;
@@ -177,14 +181,14 @@ describe('MessageStoreService', () => {
       expectCompleted(store, generation, request.id, reply);
     });
 
-    test('a crash snapshot between shared-turn settlements keeps only acknowledged associations', async () => {
+    test('reopening between settlements retains only the primary reply association', async () => {
       const store = makeService();
       const generation = store.deliveryGeneration();
       const owner = admit(store, generation, 'owner');
       const firstSteer = admit(store, generation, 'first steer');
       const secondSteer = admit(store, generation, 'second steer');
       const requests = [owner, firstSteer, secondSteer];
-      await store.flush(true);
+      await store.flushRequestAdmission(generation);
       for (const request of requests) await store.updateRequestState(request.id, 'running');
       const reply = store.add('assistant', 'shared answer', undefined, undefined, undefined, undefined, undefined, undefined, owner.id);
       const settle = ({ id, metadata }: typeof owner) => store.updateRequestState(id, 'completed', {
@@ -192,17 +196,11 @@ describe('MessageStoreService', () => {
       });
       await settle(owner);
       expectCompleted(store, generation, owner.id, reply);
-      const hold = pauseWrite(store, false);
+      const hold = pauseCheckpoint(store);
       const firstSettlement = settle(firstSteer);
       try {
-        await hold.paused;
-        const crashDirectory = join(dataDir, 'crash-snapshot');
-        mkdirSync(crashDirectory);
-        for (const file of ['messages.json', 'message-store-generation.json']) {
-          copyFileSync(join(dataDir, file), join(crashDirectory, file));
-        }
-        const reopened = makeService(crashDirectory);
-        expectCompleted(reopened, generation, owner.id, reply, crashDirectory);
+        const reopened = makeService();
+        expectCompleted(reopened, generation, owner.id, reply);
         for (const steer of [firstSteer, secondSteer]) {
           expectState(store, steer.id, generation, 'running');
           expectState(reopened, steer.id, generation, 'running');
@@ -213,50 +211,73 @@ describe('MessageStoreService', () => {
         await firstSettlement;
         hold.restore();
       }
-      expectCompleted(store, generation, firstSteer.id, reply);
+      expectState(store, firstSteer.id, generation, 'completed');
       expectState(store, secondSteer.id, generation, 'running');
       await settle(secondSteer);
-      for (const request of requests) expectCompleted(store, generation, request.id, reply);
+      expectCompleted(store, generation, owner.id, reply);
+      const reopened = makeService();
+      expectCompleted(reopened, generation, owner.id, reply);
+      for (const steer of [firstSteer, secondSteer]) {
+        expectState(store, steer.id, generation, 'completed');
+        expectState(reopened, steer.id, generation, 'completed');
+        expect(reopened.getById(steer.id)?.apiRequest?.replyMessageId).toBeUndefined();
+      }
       expect(toPublicMessage(reply).requestId).toBe(owner.id);
     });
 
     // Contract: "A failed write never makes its proposed state or reply ID visible through this read."
-    test.failing('a settlement is not acknowledged after its directory fsync fails with EIO', async () => {
+    test('a settlement is not acknowledged after its directory fsync fails with EIO', async () => {
       const store = makeService();
       const generation = store.deliveryGeneration();
       const request = admit(store, generation, 'directory failure');
-      await store.flush(true);
+      await store.flushRequestAdmission(generation);
       await store.updateRequestState(request.id, 'running');
-      const reply = store.add('assistant', 'reply with failed directory sync');
+      const reply = store.add('assistant', 'reply with failed directory sync', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
       const syncError = Object.assign(new Error('injected directory fsync failure'), { code: 'EIO' });
-      const open = fsPromises.open;
+      const open = fs.openSync;
+      const sync = fs.fsyncSync;
+      let historyDirectoryFd: number | undefined;
       let failedSyncs = 0;
-      const directorySync = spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
-        const handle = await open(...args);
-        if (args[0] === dataDir && args[1] === 'r') {
-          spyOn(handle, 'sync').mockImplementationOnce(async () => {
-            failedSyncs += 1;
-            throw syncError;
-          });
+      const directoryOpen = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+        const fd = open(path, flags, mode);
+        if (path === dataDir && flags === 'r' && failedSyncs === 0 &&
+            durableHistory().find((row) => row.id === request.id)?.apiRequest?.replyMessageId === reply.id) {
+          historyDirectoryFd = fd;
         }
-        return handle;
+        return fd;
+      });
+      const directorySync = spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        if (fd === historyDirectoryFd && failedSyncs === 0) {
+          failedSyncs += 1;
+          throw syncError;
+        }
+        sync(fd);
       });
       try {
-        await Promise.allSettled([store.updateRequestState(request.id, 'completed', {
+        await expect(store.updateRequestState(request.id, 'completed', {
           request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
-        })]);
+        })).rejects.toThrow(syncError.message);
         expect(failedSyncs).toBe(1);
-        expectState(store, request.id, generation, 'running');
       } finally {
+        directoryOpen.mockRestore();
         directorySync.mockRestore();
       }
+      expect(request.metadata.state).toBe('running');
+      expect(request.metadata.replyMessageId).toBeUndefined();
+      expect(durableHistory().find((row) => row.id === request.id)?.apiRequest).toMatchObject({
+        state: 'completed', replyMessageId: reply.id,
+      });
+      expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
+      MessageStoreService['unavailablePaths'].delete(join(dataDir, 'messages.json'));
+      const reopened = makeService();
+      expect(reopened.getCommittedRequestState(request.id, generation)).toBeUndefined();
     });
 
     test('hydration can retain a receipt without its exact reply even if another answer has the same body', async () => {
       const store = makeService();
       const generation = store.deliveryGeneration();
       const request = admit(store, generation, 'hydrate this');
-      await store.flush(true);
+      await store.flushRequestAdmission(generation);
       await store.updateRequestState(request.id, 'running');
       const reply = store.add('assistant', 'same text', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
       await store.updateRequestState(request.id, 'completed', {
@@ -274,6 +295,10 @@ describe('MessageStoreService', () => {
       expect(reopened.getById(decoy.id)).toEqual(decoy);
       for (const reader of [store, hydratingWriter, reopened]) {
         expect(reader.getById(request.id)?.apiRequest?.replyMessageId).toBe(reply.id);
+        expect(reader.getCommittedRequestState(request.id, generation)).toBeUndefined();
+      }
+      await hydratingWriter.flushRequestAdmission(generation);
+      for (const reader of [store, hydratingWriter, reopened]) {
         expectState(reader, request.id, generation, 'completed');
       }
     });
@@ -284,7 +309,7 @@ describe('MessageStoreService', () => {
       const request = admit(store, generation, 'legacy request');
       request.metadata.state = 'completed';
       const legacy = store.add('assistant', 'legacy answer');
-      await store.flush(true);
+      await store.flushRequestAdmission(generation);
       const reopened = makeService();
       expectState(reopened, request.id, generation, 'completed');
       expect(toPublicMessage(reopened.getById(legacy.id)!)).toEqual(legacy);

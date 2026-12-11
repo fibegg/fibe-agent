@@ -357,7 +357,7 @@ describe('OrchestratorService', () => {
       store: MessageStoreService,
       requestId: string,
       generation: string,
-      executionState: 'pending' | 'running' | 'failed' | 'outcome_unknown',
+      executionState: 'pending' | 'running' | 'completed' | 'failed' | 'outcome_unknown',
     ) {
       expect(store.getCommittedRequestState(requestId, generation)).toEqual({
         requestId, executionState, replyMessageId: null,
@@ -588,7 +588,7 @@ describe('OrchestratorService', () => {
 
     for (const path of ['initial', 'promotion'] as const) {
       for (const identified of [true, false]) {
-        test(`handled ${path} steer links to its ${identified ? 'identified' : 'unidentified'} absorbing turn`, async () => {
+        test(`handled ${path} steer settles without claiming the ${identified ? 'identified' : 'unidentified'} turn's reply`, async () => {
           const fixture = await createOrchestrator();
           const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
           const owner = randomUUID();
@@ -624,8 +624,16 @@ describe('OrchestratorService', () => {
             turn.finish();
           }
           await waitForBackgroundTasks();
-          const reply = expectDurableReply(store, steer, steerGeneration!, 'absorbing reply', identified ? owner : null);
-          if (identified) expectDurableReply(store, owner, steerGeneration!, reply);
+          expectState(store, steer, steerGeneration!, 'completed');
+          const history: StoredMessage[] = JSON.parse(readFileSync(join(dataDir, 'messages.json'), 'utf8'));
+          const receipt = history.find((row) => row.id === steer)?.apiRequest;
+          expect(receipt?.state).toBe('completed');
+          expect(receipt?.replyMessageId).toBeUndefined();
+          const reply = store.all().find((row) => row.role === 'assistant' && row.body === 'absorbing reply');
+          expect(reply).toBeDefined();
+          expect(history.find((row) => row.id === reply!.id)).toEqual(reply);
+          if (identified) expectDurableReply(store, owner, steerGeneration!, reply!);
+          else expect(toPublicMessage(reply!)).not.toHaveProperty('requestId');
           expect(execute).toHaveBeenCalledTimes(1);
         });
       }
@@ -884,7 +892,7 @@ describe('OrchestratorService', () => {
       });
     }
 
-    test('restart keeps settled links, marks interrupted running work unknown, and re-admits pending work', async () => {
+    test.each([false, true])('restart marks running work unknown and re-admits pending work (restart notice: %s)', async (writeRestartNotice) => {
       const first = await createOrchestrator(undefined, { realConversationManager: true });
       const generation = first.messageStore.deliveryGeneration();
       const settled = randomUUID();
@@ -900,7 +908,7 @@ describe('OrchestratorService', () => {
       expect((await sendIdentified(first, interrupted, generation, 'interrupted', 'queue')).resolution).toBe('queued');
       expect((await sendIdentified(first, pending, generation, 'recoverable', 'queue')).resolution).toBe('queued');
       await first.messageStore.updateRequestState(interrupted, 'running');
-      first.conversationManager.markTurnStarted('default', interrupted);
+      if (writeRestartNotice) first.conversationManager.markTurnStarted('default', interrupted);
       expectState(first.messageStore, interrupted, generation, 'running');
       expectState(first.messageStore, pending, generation, 'pending');
       await first.dispose();
@@ -912,11 +920,17 @@ describe('OrchestratorService', () => {
       expect(await sendIdentified(restarted, interrupted, generation, 'interrupted', 'queue')).toMatchObject({
         accepted: false, error: 'REQUEST_OUTCOME_UNKNOWN',
       });
-      expectDurableReply(restarted.messageStore, settled, generation, settledReply);
-      expectDurableReply(restarted.messageStore, pending, generation, 'test response');
       const notice = restarted.messageStore.all().find((row) => row.body === INTERRUPTED_TURN_NOTICE);
-      expect(notice?.role).toBe('assistant');
-      expect(toPublicMessage(notice!)).not.toHaveProperty('requestId');
+      if (writeRestartNotice) {
+        expectState(restarted.messageStore, settled, generation, 'completed');
+        expect(restarted.messageStore.getById(settledReply.id)).toEqual(settledReply);
+        expect(notice?.role).toBe('assistant');
+        expect(toPublicMessage(notice!)).not.toHaveProperty('requestId');
+      } else {
+        expectDurableReply(restarted.messageStore, settled, generation, settledReply);
+        expect(notice).toBeUndefined();
+      }
+      expectDurableReply(restarted.messageStore, pending, generation, 'test response');
       expect(restarted.strategyCalls).toHaveLength(1);
     });
   });
