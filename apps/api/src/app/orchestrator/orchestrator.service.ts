@@ -21,6 +21,7 @@ import {
   MessageStoreService,
   StoreGenerationChangedError,
   toPublicMessage,
+  type PublicMessage,
   type StoredStoryEntry,
   type StoredMessage,
   type StoredApiRequest,
@@ -1266,10 +1267,11 @@ export class OrchestratorService implements OnModuleInit {
       () => JSON.stringify(ctxMsgStore.all()),
       ctx.conversationId,
     );
+    const publicUserMessage: PublicMessage = admission ? toPublicMessage(userMessage) : userMessage;
     this.sessionRegistry.broadcastToConversation(
       ctx.conversationId,
       WS_EVENT.MESSAGE,
-      admission ? toPublicMessage(userMessage) : userMessage,
+      publicUserMessage,
     );
     this.conversationManager.touch(ctx.conversationId);
     return {
