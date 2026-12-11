@@ -939,7 +939,7 @@ describe('OrchestratorService', () => {
 
   test('retains the turn marker and defers stream_end until reply settlement commits', async () => {
     const fixture = await createOrchestrator();
-    const { ctx, messageStore, turnMarkers, waitForBackgroundTasks } = fixture;
+    const { orch, ctx, messageStore, turnMarkers, waitForBackgroundTasks } = fixture;
     const checkpointReached = deferred<void>();
     const resume = deferred<void>();
     const ended = deferred<void>();
@@ -959,11 +959,11 @@ describe('OrchestratorService', () => {
     let streamEnded = false;
     void ended.promise.then(() => { streamEnded = true; });
     try {
-      await sendIdentified(fixture, id, generation, 'settlement boundary');
+      await orch.sendMessageFromApi('settlement boundary', 'default', undefined, undefined, 'reject', id, generation);
       await checkpointReached.promise;
       expect(turnMarkers.has('default')).toBe(true);
       expect(streamEnded).toBe(false);
-      expectState(messageStore, id, generation, 'running');
+      expect(messageStore.getCommittedRequestState(id, generation)).toEqual({ requestId: id, executionState: 'running', replyMessageId: null });
     } finally {
       resume.resolve();
       await waitForBackgroundTasks();
