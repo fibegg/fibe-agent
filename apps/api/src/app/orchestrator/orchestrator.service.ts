@@ -117,7 +117,7 @@ type ReplyOrigin = {
   store: MessageStoreService;
   conversationId: string;
   message: StoredMessage;
-  scope: ReturnType<MessageStoreService['captureReplyScope']>;
+  directory?: string;
 };
 type TurnReply = { origin: ReplyOrigin; owner?: RequestDelivery; promoting?: boolean };
 type ReplyExecution = { origin: ReplyOrigin; steers: Map<string, RequestDelivery> };
@@ -358,7 +358,7 @@ export class OrchestratorService implements OnModuleInit {
         delivery.store.getById(delivery.id)?.apiRequest !== delivery.metadata ||
         delivery.metadata.storeGeneration !== delivery.generation) return false;
     try {
-      return delivery.store.matchesGeneration(delivery.generation);
+      return delivery.store.matchesReplyScope(delivery.generation);
     } catch {
       return false;
     }
@@ -1274,7 +1274,7 @@ export class OrchestratorService implements OnModuleInit {
       store: ctxMsgStore,
       conversationId: ctx.conversationId,
       message: userMessage,
-      scope: ctxMsgStore.captureReplyScope(),
+      directory: ctxMsgStore.replyDirectory,
     };
     try {
       await ctxMsgStore.flush(!!admission);
@@ -1953,9 +1953,9 @@ export class OrchestratorService implements OnModuleInit {
     if (!execution || this.activeReplyExecutions.get(ctx) !== execution) return;
     const { origin } = execution;
     if (origin.conversationId === delivery.conversationId && origin.store === delivery.store &&
-        origin.scope && origin.scope.directory === origin.store.captureReplyScope()?.directory &&
-        (origin.scope.generation === undefined || origin.scope.generation === delivery.generation) &&
-        origin.store.getById(origin.message.id) === origin.message && this.matchesReplyDelivery(ctx, delivery)) {
+        (origin.message.apiRequest?.storeGeneration === undefined || origin.message.apiRequest.storeGeneration === delivery.generation) &&
+        origin.store.getById(origin.message.id) === origin.message && this.matchesReplyDelivery(ctx, delivery) &&
+        origin.directory && origin.directory === origin.store.replyDirectory) {
       execution.steers.set(delivery.id, delivery);
     }
   }
