@@ -13,17 +13,29 @@ import type { FastifyServerOptions } from 'fastify';
  */
 export const TRUSTED_PROXIES = 'loopback, linklocal, uniquelocal';
 
+const MAX_PARAM_LENGTH = 128;
+
+export function isOverlengthRequestStatePath(url: string): boolean {
+  const match = /^\/api\/conversations\/([^/?]+)\/requests\/([^/?]+)\/?$/.exec(url.split('?')[0]);
+  if (!match) return false;
+  try {
+    return decodeURIComponent(match[1]).length <= MAX_PARAM_LENGTH && decodeURIComponent(match[2]).length > MAX_PARAM_LENGTH;
+  } catch {
+    return false;
+  }
+}
+
 export function createHttpAdapter(): FastifyAdapter {
   const options: FastifyServerOptions = {
     trustProxy: TRUSTED_PROXIES,
     routerOptions: {
-      maxParamLength: 128,
+      maxParamLength: MAX_PARAM_LENGTH,
       onBadUrl: (_path, _request, reply) => {
         reply.writeHead(400, { 'Content-Type': 'application/json' });
         reply.end(JSON.stringify({ statusCode: 400, message: 'Invalid URL', error: 'BadRequestException' }));
       },
       onMaxParamLength: (path, request, reply) => {
-        const requestState = request.method === 'GET' && /^\/api\/conversations\/[^/?]{1,128}\/requests\/[^/?]+\/?$/.test(path.split('?')[0]);
+        const requestState = request.method === 'GET' && isOverlengthRequestStatePath(path);
         const statusCode = requestState ? 400 : 414;
         reply.writeHead(statusCode, { 'Content-Type': 'application/json' });
         reply.end(JSON.stringify({ statusCode, message: requestState ? 'Invalid requestId' : 'URL parameter too long', error: 'BadRequestException' }));

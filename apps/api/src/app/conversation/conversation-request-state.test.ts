@@ -8,6 +8,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { createHttpAdapter } from '../../http-adapter';
 import { Test } from '@nestjs/testing';
 import { WS_EVENT } from '@shared/ws-constants';
+import { AppController } from '../app.controller';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
 import { ConfigService } from '../config/config.service';
 import { GlobalHttpExceptionFilter } from '../http-exception.filter';
@@ -73,7 +74,7 @@ describe('Conversation delivery HTTP routes', () => {
     });
 
     const module = await Test.createTestingModule({
-      controllers: [ConversationsController],
+      controllers: [ConversationsController, AppController],
       providers: [
         AgentAuthGuard,
         { provide: ConfigService, useValue: config },
@@ -230,16 +231,16 @@ describe('Conversation delivery HTTP routes', () => {
       });
     }
 
-    test('invalidates deliveries before broadcasting and ending the session, then cleans up', async () => {
+    test('retires deliveries before broadcasting and ending the session, then cleans up', async () => {
       const { id } = manager.createWithId('delete-success');
       const { messageStore } = manager.get(id)!;
       const generation = messageStore.deliveryGeneration();
       const directory = manager.dataDirFor(id);
       deletionEffects.length = 0;
-      const invalidateDeliveryGeneration = messageStore.invalidateDeliveryGeneration.bind(messageStore);
-      const invalidate = spyOn(messageStore, 'invalidateDeliveryGeneration').mockImplementation(() => {
-        invalidateDeliveryGeneration();
-        deletionEffects.push(['generation invalidated', messageStore.matchesGeneration(generation)]);
+      const rename = fs.renameSync;
+      const retire = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        rename(from, to);
+        if (from === directory) deletionEffects.push(['generation retired', messageStore.matchesGeneration(generation)]);
       });
       const remove = fs.rmSync;
       const cleanup = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
@@ -253,34 +254,37 @@ describe('Conversation delivery HTTP routes', () => {
         expect(manager.get(id)).toBeUndefined();
         expect(existsSync(directory)).toBe(false);
         expect(deletionEffects).toEqual([
-          ['generation invalidated', false],
+          ['generation retired', false],
           ['broadcast', WS_EVENT.CONVERSATION_DELETED, { id }],
           ['destroyConversation', id],
           ['cleanup', directory],
         ]);
       } finally {
-        invalidate.mockRestore();
+        retire.mockRestore();
         cleanup.mockRestore();
       }
     });
 
-    test('returns failure without broadcasting deletion or ending the session if invalidation fails', async () => {
+    test('returns failure with the same generation and session if retirement fails', async () => {
       const { id } = manager.createWithId('delete-failure');
       const bundle = manager.get(id)!;
+      const generation = bundle.messageStore.deliveryGeneration();
+      const directory = manager.dataDirFor(id);
       deletionEffects.length = 0;
-      const invalidate = spyOn(bundle.messageStore, 'invalidateDeliveryGeneration').mockImplementationOnce(() => {
-        throw new Error('injected invalidation failure');
+      const rename = fs.renameSync;
+      const retire = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (from === directory) throw new Error('injected retirement failure');
+        rename(from, to);
       });
       try {
         const res = await deleteConversation(id);
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({ ok: false });
-        expect(invalidate).toHaveBeenCalledTimes(1);
         expect(manager.get(id)).toBe(bundle);
-        expect(existsSync(manager.dataDirFor(id))).toBe(true);
+        expect(bundle.messageStore.matchesGeneration(generation)).toBe(true);
         expect(deletionEffects).toEqual([]);
       } finally {
-        invalidate.mockRestore();
+        retire.mockRestore();
       }
     });
   });

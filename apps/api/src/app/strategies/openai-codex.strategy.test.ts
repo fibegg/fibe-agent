@@ -1,3 +1,4 @@
+import { JsonLineRpcResponseError } from './json-line-rpc-process';
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import {
   chmodSync,
@@ -1550,6 +1551,18 @@ describe('OpenaiCodexStrategy', () => {
     expect(
       requests.filter((request) => request.method === 'thread/resume'),
     ).toHaveLength(1);
+  });
+
+  test('identified app-server steer distinguishes an ambiguous timeout from protocol rejection', async () => {
+    const strategy = new OpenaiCodexStrategy();
+    const bindServer = (error: Error) => Object.assign(strategy, {
+      activeAppServerThreadId: 'thread', activeAppServerTurnId: 'turn',
+      appServer: { request: () => Promise.reject(error) },
+    });
+    bindServer(new Error('Timed out waiting for app-server response to turn/steer'));
+    expect(await strategy.steerAgent('keep this unique', false, true)).toBe('outcome_unknown');
+    bindServer(new JsonLineRpcResponseError('Invalid params', { code: -32602 }));
+    expect(await strategy.steerAgent('rejected before dispatch', false, true)).toBe('queued');
   });
 
   test('steerAgent sends turn/steer to active Codex app-server turn', async () => {

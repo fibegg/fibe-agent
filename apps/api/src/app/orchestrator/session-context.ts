@@ -8,6 +8,7 @@ export type BusyPolicy = 'reject' | 'queue' | 'steer';
 
 export interface QueuedAgentTurn {
   responseFormat?: ResponseFormat;
+  identified?: true;
   id: string;
   messageId: string;
   text: string;

@@ -29,6 +29,7 @@ import { runAuthProcess } from './auth-process-helper';
 import { buildProviderArgs, type ProviderArgsConfig } from './provider-args';
 import {
   JsonLineRpcProcess,
+  JsonLineRpcResponseError,
   type JsonLineRpcMessage,
 } from './json-line-rpc-process';
 import { ProviderConversationPaths } from './provider-conversation-paths';
@@ -804,7 +805,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
 
   readonly supportsSteerContent = true;
 
-  override async steerAgent(message: string, queueFallback = true): Promise<SteerAgentResult> {
+  override async steerAgent(message: string, queueFallback = true, reportUnknown = false): Promise<SteerAgentResult> {
     const trimmed = message.trim();
     if (!trimmed) return 'queued';
     const threadId = this.activeAppServerThreadId;
@@ -818,6 +819,13 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
         );
         return 'handled';
       } catch (err) {
+        if (reportUnknown) {
+          const response = err instanceof JsonLineRpcResponseError ? err.response : undefined;
+          // Protocol-level request rejection proves the steer was not dispatched.
+          // Timeouts, disconnects and provider-internal errors do not prove that.
+          const code = response && typeof response === 'object' && 'code' in response ? response.code : undefined;
+          if (code !== -32600 && code !== -32601 && code !== -32602) return 'outcome_unknown';
+        }
         this.logger.warn(
           `Codex app-server steer failed; queueing for next turn: ${err}`,
         );

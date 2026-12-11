@@ -52,7 +52,7 @@ export class SessionRegistryService {
   /** Creates an isolated strategy instance bound to one conversation. */
   create(conversationId = 'default', clientConnected = true): SessionContext {
     const detached = this.sessionsForConversation(conversationId).find(
-      (s) => !s.isClientConnected && s.isProcessing,
+      (s) => !s.isClientConnected && (s.isProcessing || s.queuePreparations || s.queuedTurns.length),
     );
     if (detached) {
       detached.isClientConnected = true;
@@ -106,6 +106,11 @@ export class SessionRegistryService {
     return this.all().find(
       (s) => s.conversationId === conversationId && s.isProcessing,
     );
+  }
+
+  reservedForConversation(conversationId: string): SessionContext | undefined {
+    return this.processingForConversation(conversationId) ?? this.sessionsForConversation(conversationId)
+      .find(session => session.queuePreparations || session.queuedTurns.length);
   }
 
   isConversationProcessing(

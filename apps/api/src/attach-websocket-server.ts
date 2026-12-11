@@ -84,6 +84,11 @@ function attachChatWs(
   );
 
   const clientsBySession = new Map<string, WebSocket>();
+  const detachSocket = (sessionId: string, ws: WebSocket) => {
+    if (clientsBySession.get(sessionId) !== ws) return;
+    clientsBySession.delete(sessionId);
+    sessionRegistry.detach(sessionId);
+  };
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const params = parseConnectionParams(req);
@@ -106,7 +111,8 @@ function attachChatWs(
           'Session taken over by another client',
         );
       }
-      sessionRegistry.destroy(oldest.sessionId);
+      if (oldestWs) detachSocket(oldest.sessionId, oldestWs);
+      else sessionRegistry.detach(oldest.sessionId);
     }
 
     const { conversationId } = params;
@@ -148,7 +154,7 @@ function attachChatWs(
     }, 60_000);
 
     ws.on('message', (raw: RawData) => {
-      if (ctx.destroyed) return;
+      if (ctx.destroyed || clientsBySession.get(ctx.sessionId) !== ws) return;
       messageCount++;
       if (messageCount > MESSAGE_LIMIT) {
         logWs({ event: 'rate_limited', count: messageCount });
@@ -166,8 +172,7 @@ function attachChatWs(
     ws.on('close', (code?: number) => {
       clearInterval(resetInterval);
       sub.unsubscribe();
-      clientsBySession.delete(ctx.sessionId);
-      sessionRegistry.detach(ctx.sessionId);
+      detachSocket(ctx.sessionId, ws);
       logWs({ event: 'disconnect', closeCode: code });
     });
 

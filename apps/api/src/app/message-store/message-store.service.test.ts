@@ -262,6 +262,7 @@ describe('MessageStoreService', () => {
       const store = makeService();
       const generation = store.deliveryGeneration();
       const request = admit(store, generation, 'directory failure');
+      const sibling = admit(store, generation, 'unrelated acknowledged queue entry');
       await store.flushRequestAdmission(generation);
       await store.updateRequestState(request.id, 'running');
       const reply = store.add('assistant', 'reply with failed directory sync', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
@@ -302,7 +303,11 @@ describe('MessageStoreService', () => {
       expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
       MessageStoreService['unavailablePaths'].delete(join(dataDir, 'messages.json'));
       const reopened = makeService();
-      expect(reopened.getCommittedRequestState(request.id, generation)).toBeUndefined();
+      expect(reopened.canAcceptDelivery(generation)).toBe(false);
+      reopened.reconcileInterruptedPublication();
+      expectState(reopened, request.id, generation, 'outcome_unknown');
+      expectState(reopened, sibling.id, generation, 'pending');
+      expect(reopened.deliveryGeneration()).toBe(generation);
     });
 
     test('hydration can retain a receipt without its exact reply even if another answer has the same body', async () => {

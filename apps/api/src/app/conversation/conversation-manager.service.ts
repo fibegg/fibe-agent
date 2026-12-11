@@ -11,6 +11,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -84,7 +85,7 @@ class ConversationScopedConfig {
 export class ConversationManagerService implements OnModuleDestroy {
   private readonly logger = new Logger(ConversationManagerService.name);
   private readonly bundles = new Map<string, ConversationBundle>();
-  private readonly retiring = new Set<string>();
+  private readonly retiring = new Map<string, Promise<void>>();
   private readonly conversationsDir: string;
   private readonly indexPath: string;
   private readonly tombstonesPath: string;
@@ -106,10 +107,15 @@ export class ConversationManagerService implements OnModuleDestroy {
       undefined,
       300, // debounce: rapid touch() calls (one per message) coalesce
     );
-    if (this.retryTombstonedCleanup() > 0) this.scheduleTombstoneRetry();
     this.loadIndex();
     this.loadRegistrations();
     this.ensureDefaultConversation();
+    // Legacy tombstones name live paths and contain no incarnation identity. Preserve
+    // those directories. An indexed or registered directory has a live owner again.
+    const legacy = this.readTombstones();
+    const reserved = legacy.filter(entry => !this.bundles.has(entry.id));
+    if (reserved.length !== legacy.length) this.writeTombstones(reserved);
+    if (this.retryRetiredCleanup() > 0) this.scheduleTombstoneRetry();
   }
 
   onModuleDestroy(): Promise<void> {
@@ -132,6 +138,10 @@ export class ConversationManagerService implements OnModuleDestroy {
 
   isRetiring(id: string): boolean {
     return this.retiring.has(id);
+  }
+
+  waitForRetirement(id: string): Promise<void> | undefined {
+    return this.retiring.get(id);
   }
 
   /** The default ID retains the legacy single-conversation directory. */
@@ -274,14 +284,15 @@ export class ConversationManagerService implements OnModuleDestroy {
   private async retireBundle(id: string, beforeCleanup?: () => void): Promise<string | undefined> {
     const bundle = this.bundles.get(id);
     if (!bundle || this.retiring.has(id)) return undefined;
-    this.retiring.add(id);
+    const retirement = Promise.withResolvers<void>();
+    this.retiring.set(id, retirement.promise);
     const dir = this.convDir(id);
     const parent = dirname(dir);
     const retired = join(parent, `${this.retiredPrefix(id)}${randomUUID()}`);
     let moved = false;
     try {
       await Promise.all([bundle.messageStore.quiesce(), bundle.activityStore.quiesce()]);
-      bundle.messageStore.invalidateDeliveryGeneration();
+      // Renaming the directory fences the whole generation without mutating a live bundle on failure.
       renameSync(dir, retired);
       moved = true;
       this.syncDir(parent);
@@ -315,6 +326,7 @@ export class ConversationManagerService implements OnModuleDestroy {
         bundle.activityStore.resume();
       }
       this.retiring.delete(id);
+      retirement.resolve();
     }
   }
 
@@ -375,6 +387,18 @@ export class ConversationManagerService implements OnModuleDestroy {
     for (const [id, bundle] of this.bundles) {
       if (!existsSync(this.turnMarkerPath(id))) continue;
       try {
+        let userMessageId: unknown;
+        try { userMessageId = JSON.parse(readFileSync(this.turnMarkerPath(id), 'utf8'))?.userMessageId; }
+        catch { /* Older or damaged markers still use the ordinary notice. */ }
+        const generation = typeof userMessageId === 'string'
+          ? bundle.messageStore.getById(userMessageId)?.apiRequest?.storeGeneration : undefined;
+        if (typeof userMessageId === 'string' && generation) {
+          const state = bundle.messageStore.getCommittedRequestState(userMessageId, generation, id);
+          if (state?.executionState === 'completed' || state?.executionState === 'failed') {
+            this.clearTurnMarker(id);
+            continue;
+          }
+        }
         bundle.messageStore.add('assistant', INTERRUPTED_TURN_NOTICE);
         await bundle.messageStore.flush(true);
         this.clearTurnMarker(id);
@@ -406,13 +430,14 @@ export class ConversationManagerService implements OnModuleDestroy {
     meta?: ConversationMeta,
     restoring = false,
   ): ConversationBundle {
-    if (this.retiring.has(id) || this.readTombstones().some(entry => entry.id.toLowerCase() === id.toLowerCase())) {
+    if (this.retiring.has(id) || (!restoring && this.readTombstones().some(entry =>
+      entry.id === id || (entry.dir === this.convDir(entry.id) && this.sameDirectory(entry.dir, this.convDir(id)))))) {
       throw new Error('Conversation directory is pending removal');
     }
-    if ([...this.bundles.keys()].some(existing => existing !== id && existing.toLowerCase() === id.toLowerCase())) {
-      throw new Error('Conversation ID differs only by case from an existing conversation');
-    }
     const dir = this.convDir(id);
+    if ([...this.bundles.keys()].some(existing => existing !== id && this.sameDirectory(this.convDir(existing), dir))) {
+      throw new Error('Conversation directory is already in use');
+    }
     if (!this.isProtected(id) && lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new Error('Conversation directory is a symbolic link');
     }
@@ -460,6 +485,12 @@ export class ConversationManagerService implements OnModuleDestroy {
     this.bundles.set(id, bundle);
     this.flushIndex();
     return bundle;
+  }
+
+  private sameDirectory(first: string, second: string): boolean {
+    const a = statSync(first, { bigint: true, throwIfNoEntry: false });
+    const b = statSync(second, { bigint: true, throwIfNoEntry: false });
+    return !!a?.ino && !!b?.ino && a.dev === b.dev && a.ino === b.ino;
   }
 
   private loadIndex(): void {
@@ -588,13 +619,8 @@ export class ConversationManagerService implements OnModuleDestroy {
     }
   }
 
-  private retryTombstonedCleanup(): number {
-    const remaining = this.readTombstones().filter(entry =>
-      EXTERNAL_CONVERSATION_ID_PATTERN.test(entry.id) && !this.isProtected(entry.id) &&
-      entry.dir === this.convDir(entry.id) && !this.bundles.has(entry.id) &&
-      !this.removeConversationDir(entry.id, entry.dir));
-    this.writeTombstones(remaining);
-    return remaining.length + this.cleanupRetired(this.conversationsDir, RETIRED_PREFIX);
+  private retryRetiredCleanup(): number {
+    return this.cleanupRetired(this.conversationsDir, RETIRED_PREFIX);
   }
 
   private cleanupRetired(parent: string, prefix: string): number {
@@ -608,7 +634,7 @@ export class ConversationManagerService implements OnModuleDestroy {
     if (this.cleanupRetryTimer) return;
     this.cleanupRetryTimer = setTimeout(() => {
       this.cleanupRetryTimer = undefined;
-      if (this.retryTombstonedCleanup() > 0) this.scheduleTombstoneRetry();
+      if (this.retryRetiredCleanup() > 0) this.scheduleTombstoneRetry();
     }, 30_000);
     this.cleanupRetryTimer.unref?.();
   }

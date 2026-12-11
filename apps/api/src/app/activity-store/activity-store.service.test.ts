@@ -69,6 +69,22 @@ describe('ActivityStoreService', () => {
     expect(service.all()).toHaveLength(1);
   });
 
+  test('merges lagging hydrated activity without removing local-only entries or stories', async () => {
+    const localStory = { id: 'local', type: 'step', message: 'current story', timestamp: '2025-01-01T00:00:00.000Z' };
+    const remoteStory = { ...localStory, id: 'remote', message: 'remote story' };
+    const current = service.append([localStory]);
+    const localOnly = service.append([{ ...localStory, id: 'local-only' }]);
+    service.mergeHydratedActivities([
+      { ...current, story: [remoteStory, { ...localStory, message: 'stale copy' }] },
+      { ...current, id: 'remote-only', story: [remoteStory] },
+    ]);
+    await service.flush();
+    const reopened = makeService();
+    expect(reopened.getById(current.id)?.story).toEqual([remoteStory, localStory]);
+    expect(reopened.getById(localOnly.id)).toEqual(localOnly);
+    expect(reopened.getById('remote-only')?.story).toEqual([remoteStory]);
+  });
+
   test('append multiple grows array', () => {
     service.append([{ id: 'a', type: 'x', message: 'm', timestamp: '' }]);
     service.append([{ id: 'b', type: 'y', message: 'n', timestamp: '' }]);

@@ -60,7 +60,7 @@ export interface AgentRuntimeOptions {
 
 export const INTERRUPTED_MESSAGE = 'INTERRUPTED';
 
-export type SteerAgentResult = 'handled' | 'queued';
+export type SteerAgentResult = 'handled' | 'queued' | 'outcome_unknown';
 
 export interface ConversationDataDirProvider {
   getConversationDataDir(): string;
@@ -96,7 +96,7 @@ export interface AgentCliStrategy {
   interruptAgent?(): void;
   /** Accepts the same file-path/OCR context used by ordinary turns. */
   supportsSteerContent?: boolean;
-  steerAgent?(message: string, queueFallback?: boolean): void | SteerAgentResult | Promise<void | SteerAgentResult>;
+  steerAgent?(message: string, queueFallback?: boolean, reportUnknown?: boolean): void | SteerAgentResult | Promise<void | SteerAgentResult>;
   hasNativeSessionSupport?(): boolean;
   executePromptStreaming(
     prompt: string,

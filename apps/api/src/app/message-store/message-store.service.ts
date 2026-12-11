@@ -250,15 +250,47 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
-  /** A guard surviving a restart cannot prove which receipt snapshot committed. */
+  /** Recover execution state without treating an interrupted publication as reply proof. */
   reconcileInterruptedPublication(): void {
     if (this.deliveryLookupLatched() || this.corruptHistory) return;
     try {
-      if (this.readGenerationMetadata()?.unconfirmed) this.writeGeneration();
+      const guard = this.readGenerationMetadata();
+      if (!guard?.unconfirmed) return;
+      const guarded = guard.publication;
+      if (!guarded?.receiptStates || !existsSync(this.storePath) || !this.matchesPublicationDirectory(guarded)) {
+        this.writeGeneration();
+        return;
+      }
+      const committedStates = new Set(guarded.receiptStates);
+      const cancelled = new Set(guard.cancelled);
+      this.messages = this.messages.filter(message => !cancelled.has(message.id));
+      for (const message of this.messages) {
+        const receipt = message.apiRequest;
+        if (receipt?.storeGeneration !== guard.generation) continue;
+        if (receipt.state === 'running' || !committedStates.has(receiptStateDigest(message, receipt))) {
+          receipt.state = 'outcome_unknown';
+        }
+        delete receipt.replyMessageId;
+        delete receipt.replyPublication;
+      }
+      this.rebuildIndex();
+      const history = JSON.stringify(this.messages, null, 2);
+      const key = this.config.getEncryptionKey();
+      const file = this.writeDurably(this.storePath, key ? encryptData(history, key) : history, true);
+      if (!file || !this.matchesPublication({ file, directory: guarded.directory })) throw new Error('Cannot confirm recovered history');
+      const publication = { file, directory: guarded.directory, epoch: randomUUID(), receiptStates: this.receiptDigests(guard.generation) };
+      this.writeDurably(this.generationPath, JSON.stringify({ generation: guard.generation, publication, cancelled: guard.cancelled }));
     } catch (error) {
       this.latchDeliveryLookup();
       throw error;
     }
+  }
+
+  private receiptDigests(generation: string): string[] {
+    return this.messages.flatMap(message => {
+      const receipt = message.apiRequest;
+      return message.role === 'user' && receipt?.storeGeneration === generation ? [receiptStateDigest(message, receipt)] : [];
+    });
   }
 
   canAcceptDelivery(generation: string): boolean {
@@ -648,6 +680,7 @@ export class MessageStoreService implements OnModuleDestroy {
     const { cancelId, requirePublication } = options;
     const written = this.jsonWriter.scheduleCheckpoint(() => {
       let rollback: (() => void) | undefined;
+      let recoveryGuard: GenerationMetadata | undefined;
       try {
         // The legacy writer refuses to publish into a missing conversation directory.
         const directory = identity(statSync(dirname(this.storePath), { bigint: true }));
@@ -663,8 +696,11 @@ export class MessageStoreService implements OnModuleDestroy {
         const apply = prepare?.(replyEpoch);
         if (canPublish && this.deliveryLookupLatched()) throw new Error('Cannot confirm the active history scope');
         // This is synchronous inside the writer queue. A reader before it starts sees the previous file and proof.
-        const cancelled = metadata?.cancelled;
-        if (canPublish) this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true, cancelled }));
+        const cancelled = cancelId ? [...(metadata?.cancelled ?? []), cancelId] : metadata?.cancelled;
+        if (canPublish) {
+          recoveryGuard = { generation: metadata.generation, publication: previous, unconfirmed: true, cancelled };
+          this.writeDurably(this.generationPath, JSON.stringify(recoveryGuard));
+        }
         rollback = apply?.();
         const json = JSON.stringify(this.messages, null, 2);
         const key = this.config.getEncryptionKey();
@@ -675,13 +711,8 @@ export class MessageStoreService implements OnModuleDestroy {
           }
           // History and its directory are synced. If this final rename is lost, the durable guard stays in place.
           const epoch = typeof replyEpoch === 'string' ? replyEpoch : undefined;
-          const receiptStates = this.messages.flatMap(message => {
-            const receipt = message.apiRequest;
-            return message.role === 'user' && receipt && receipt.storeGeneration === generation
-              ? [receiptStateDigest(message, receipt)] : [];
-          });
-          const publication = { file, directory, epoch, receiptStates };
-          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication, cancelled: cancelId ? [...(cancelled ?? []), cancelId] : cancelled }), false, false);
+          const publication = { file, directory, epoch, receiptStates: this.receiptDigests(metadata.generation) };
+          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication, cancelled }), false, false);
         }
       } catch (error) {
         rollback?.();
@@ -689,7 +720,7 @@ export class MessageStoreService implements OnModuleDestroy {
         this.latchDeliveryLookup();
         try {
           if (generation && this.readGeneration() === generation) {
-            this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true }));
+            this.writeDurably(this.generationPath, JSON.stringify(recoveryGuard ?? { generation, unconfirmed: true }));
           }
         } catch { /* The in-process latch remains closed. */ }
         throw error;

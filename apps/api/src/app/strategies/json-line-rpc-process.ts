@@ -20,6 +20,12 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+export class JsonLineRpcResponseError extends Error {
+  constructor(message: string, readonly response: unknown) {
+    super(message);
+  }
+}
+
 export class JsonLineRpcProcess {
   private proc: ChildProcess | null = null;
   private nextId = 1;
@@ -151,7 +157,7 @@ export class JsonLineRpcProcess {
       clearTimeout(pending.timer);
       this.pending.delete(parsed.id);
       if (parsed.error) {
-        pending.reject(new Error(this.errorMessage(parsed.error)));
+        pending.reject(new JsonLineRpcResponseError(this.errorMessage(parsed.error), parsed.error));
       } else {
         pending.resolve(parsed.result);
       }

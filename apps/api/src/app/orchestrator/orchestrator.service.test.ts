@@ -1,8 +1,9 @@
+import * as fs from 'node:fs';
 import { ConflictException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { ConversationsController } from '../conversation/conversations.controller';
 import { ConversationManagerService, INTERRUPTED_TURN_NOTICE } from '../conversation/conversation-manager.service';
-import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -25,6 +26,7 @@ import {
   AUTH_STATUS,
   ERROR_CODE,
 } from '@shared/ws-constants';
+import type { ResponseFormat } from '@shared/response-format';
 import { AGENT_MODES } from '@shared/agent-mode.constants';
 import { INTERRUPTED_MESSAGE } from '../strategies/strategy.types';
 
@@ -160,6 +162,7 @@ describe('OrchestratorService', () => {
       clearTurnMarker: (id: string) => { turnMarkers.delete(id); markerLog.push(`clear:${id}`); },
       recoverInterruptedTurns: async () => [] as string[],
       isRetiring: () => false,
+      waitForRetirement: () => undefined,
       get: (_id: string) => ({ messageStore, activityStore }),
       getOrCreate: (_id: string) => ({ messageStore, activityStore }),
       dataDirProvider: (_id: string) => ({
@@ -747,7 +750,7 @@ describe('OrchestratorService', () => {
 
     test('a busy send finishing preparation after the active turn exits starts its own drain', async () => {
       const fixture = await createOrchestrator();
-      const { ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const { orch, ctx, sessionRegistry, messageStore: store, waitForBackgroundTasks } = fixture;
       const generation = store.deliveryGeneration();
       const first = pauseTurn();
       const blocked = deferred<void>();
@@ -771,6 +774,15 @@ describe('OrchestratorService', () => {
         first.finish();
         await waitForBackgroundTasks();
         expect(ctx.isProcessing).toBe(false);
+        const other = sessionRegistry.create('default', true);
+        other.isAuthenticated = true;
+        const events: string[] = [];
+        const subscription = other.outbound$.subscribe(event => events.push(event.type));
+        try {
+          await orch.handleClientMessage(other, { action: WS_ACTION.SEND_CHAT_MESSAGE, text: 'do not overlap', busyPolicy: 'reject' });
+          expect(events).toContain(WS_EVENT.ERROR);
+          expect(store.all().some(row => row.body === 'do not overlap')).toBe(false);
+        } finally { subscription.unsubscribe(); }
         resume.resolve();
         expect(await send).toMatchObject({ accepted: true, resolution: 'queued' });
       } finally { first.finish(); resume.resolve(); }
@@ -831,6 +843,188 @@ describe('OrchestratorService', () => {
       } finally { first.finish(); }
       await waitForBackgroundTasks();
       expect(storeB.getCommittedRequestState(pending, generation)?.executionState).toBe('completed');
+    });
+
+    test('a repeated reorder ID dispatches its identified request only once', async () => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const generation = store.deliveryGeneration();
+      const active = pauseTurn();
+      const queued = randomUUID();
+      const prompts: string[] = [];
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+        prompts.push(prompt);
+        if (prompt === 'active') return active.respond(chunk, 'active reply');
+        chunk('queued reply');
+      });
+      try {
+        await sendIdentified(fixture, randomUUID(), generation, 'active');
+        await active.started;
+        await sendIdentified(fixture, queued, generation, 'queued', 'queue');
+        const turnId = ctx.queuedTurns[0].id;
+        expect(await orch.reorderQueuedTurnsFromApi('default', [turnId, turnId])).toMatchObject({ reordered: true, queueCount: 1 });
+      } finally { active.finish(); }
+      await waitForBackgroundTasks();
+      expect(prompts).toEqual(['active', 'queued']);
+      expectDurableReply(store, queued, generation, 'queued reply');
+    });
+
+    test('does not execute a queued identified turn after its receipt is gone', async () => {
+      const fixture = await createOrchestrator();
+      const { ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const generation = store.deliveryGeneration();
+      const active = pauseTurn();
+      const queued = randomUUID();
+      const execute = spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_prompt, _model, chunk) => {
+        await active.respond(chunk, 'active reply');
+      });
+      try {
+        await sendIdentified(fixture, randomUUID(), generation, 'active');
+        await active.started;
+        await sendIdentified(fixture, queued, generation, 'queued', 'queue');
+        expect(await store.cancelQueuedRequest(queued)).toBe(true);
+      } finally { active.finish(); }
+      await waitForBackgroundTasks();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(store.getCommittedRequestState(queued, generation)).toBeUndefined();
+    });
+
+    test.each(['send', 'promotion'] as const)('an inconclusive steer %s stays unknown without another provider effect', async path => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const generation = store.deliveryGeneration();
+      const active = pauseTurn();
+      const steered = randomUUID();
+      ctx.strategy.steerAgent = (_prompt, _buffer, reportUnknown) => {
+        expect(reportUnknown).toBe(true);
+        return 'outcome_unknown';
+      };
+      const execute = spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_prompt, _model, chunk) => {
+        await active.respond(chunk, 'active reply');
+      });
+      try {
+        await sendIdentified(fixture, randomUUID(), generation, 'active');
+        await active.started;
+        if (path === 'send') {
+          expect(await sendIdentified(fixture, steered, generation, 'steer', 'steer')).toMatchObject({ accepted: false, error: 'REQUEST_OUTCOME_UNKNOWN' });
+        } else {
+          await sendIdentified(fixture, steered, generation, 'steer', 'queue');
+          expect(await orch.updateQueuedTurnFromApi('default', ctx.queuedTurns[0].id, { policy: 'steer' })).toMatchObject({ updated: true, queueCount: 0 });
+        }
+        expectState(store, steered, generation, 'outcome_unknown');
+      } finally { active.finish(); }
+      await waitForBackgroundTasks();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expectState(store, steered, generation, 'outcome_unknown');
+    });
+
+    test('an identified structured promotion keeps the schema-bearing turn queued', async () => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const generation = store.deliveryGeneration();
+      const active = pauseTurn();
+      const queued = randomUUID();
+      const schema: ResponseFormat = { type: 'json_schema', schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } };
+      ctx.strategy.supportsStructuredOutput = () => true;
+      const steer = mock(() => 'handled' as const);
+      ctx.strategy.steerAgent = steer;
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk, callbacks, _system, options) => {
+        if (prompt === 'active') return active.respond(chunk, 'active reply');
+        expect(options?.responseFormat).toEqual(schema);
+        callbacks?.onStructuredOutput?.({ answer: 'schema answer' });
+      });
+      try {
+        await sendIdentified(fixture, randomUUID(), generation, 'active');
+        await active.started;
+        await orch.sendMessageFromApi('structured', 'default', undefined, undefined, 'queue', queued, generation, schema);
+        expect(await orch.updateQueuedTurnFromApi('default', ctx.queuedTurns[0].id, { policy: 'steer' })).toMatchObject({ updated: true, queueCount: 1 });
+        expect(steer).not.toHaveBeenCalled();
+      } finally { active.finish(); }
+      await waitForBackgroundTasks();
+      expectDurableReply(store, queued, generation, '{"answer":"schema answer"}');
+    });
+
+    test('reset refuses an identified promotion that outlasts its active run', async () => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const generation = store.deliveryGeneration();
+      const active = pauseTurn();
+      const started = deferred<void>();
+      const acknowledge = deferred<'handled'>();
+      ctx.strategy.steerAgent = () => { started.resolve(); return acknowledge.promise; };
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_prompt, _model, chunk) => active.respond(chunk, 'active reply'));
+      let promotion: Promise<unknown> | undefined;
+      try {
+        await sendIdentified(fixture, randomUUID(), generation, 'active');
+        await active.started;
+        await sendIdentified(fixture, randomUUID(), generation, 'queued', 'queue');
+        promotion = orch.updateQueuedTurnFromApi('default', ctx.queuedTurns[0].id, { policy: 'steer' });
+        await started.promise;
+        active.finish();
+        await waitForBackgroundTasks();
+        expect(ctx.isProcessing).toBe(false);
+        await orch.handleClientMessage(ctx, { action: WS_ACTION.RESET_CONVERSATION });
+        expect(store.matchesGeneration(generation)).toBe(true);
+        expect(ctx.queuedTurns).toHaveLength(1);
+      } finally { active.finish(); acknowledge.resolve('handled'); await promotion; }
+    });
+
+    test('reserves one request UUID across concurrent admissions in different generations', async () => {
+      const fixture = await createOrchestrator(undefined, { realConversationManager: true });
+      const { conversationManager, waitForBackgroundTasks } = fixture;
+      const named = conversationManager.createWithId('uuid-race').id;
+      const store = conversationManager.getOrCreate(named).messageStore;
+      const id = randomUUID();
+      const first = sendIdentified(fixture, id, fixture.messageStore.deliveryGeneration(), 'first');
+      const second = sendIdentified(fixture, id, store.deliveryGeneration(), 'second', 'reject', named);
+      expect(await second).toMatchObject({ accepted: false, error: 'REQUEST_ID_CONFLICT' });
+      expect(await first).toMatchObject({ accepted: true });
+      await waitForBackgroundTasks();
+      expect(store.getById(id)).toBeUndefined();
+    });
+
+    test('failed retirement preserves completion that arrived while writes were paused', async () => {
+      const fixture = await createOrchestrator(undefined, { realConversationManager: true });
+      const { conversationManager, ctx, waitForBackgroundTasks } = fixture;
+      const id = conversationManager.createWithId('rollback-thread').id;
+      const store = conversationManager.getOrCreate(id).messageStore;
+      const generation = store.deliveryGeneration();
+      const requestId = randomUUID();
+      const active = pauseTurn();
+      const paused = deferred<void>();
+      const resume = deferred<void>();
+      const quiesce = store.quiesce.bind(store);
+      const storeSpy = spyOn(store, 'quiesce').mockImplementation(async () => {
+        await quiesce();
+        paused.resolve();
+        await resume.promise;
+      });
+      const rename = fs.renameSync;
+      const fault = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (from === conversationManager.dataDirFor(id)) throw new Error('injected retirement failure');
+        rename(from, to);
+      });
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_prompt, _model, chunk) => active.respond(chunk, 'finished while retiring'));
+      let deletion: Promise<boolean> | undefined;
+      try {
+        await sendIdentified(fixture, requestId, generation, 'active', 'reject', id);
+        await active.started;
+        deletion = conversationManager.delete(id);
+        await paused.promise;
+        active.finish();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(store.getCommittedRequestState(requestId, generation)?.executionState).toBe('running');
+        resume.resolve();
+        expect(await deletion).toBe(false);
+      } finally {
+        active.finish();
+        resume.resolve();
+        await deletion;
+        await waitForBackgroundTasks();
+        fault.mockRestore();
+        storeSpy.mockRestore();
+      }
+      expectDurableReply(store, requestId, generation, 'finished while retiring', requestId, 'completed', conversationManager.dataDirFor(id));
     });
 
     for (const invalidation of ['deletion and recreation', 'reset'] as const) {

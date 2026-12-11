@@ -118,6 +118,33 @@ export class ActivityStoreService implements OnModuleDestroy {
     }
   }
 
+  mergeHydratedActivities(remote: StoredActivityEntry[]): void {
+    if (!Array.isArray(remote)) return;
+    const missing: StoredActivityEntry[] = [];
+    let changed = false;
+    for (const entry of remote) {
+      const story = dedupeStoryById(Array.isArray(entry.story) ? entry.story : []);
+      const local = this.indexById.get(entry.id);
+      if (!local) {
+        const imported = { ...entry, story };
+        missing.push(imported);
+        this.indexById.set(entry.id, imported);
+        changed = true;
+        continue;
+      }
+      const localIds = new Set(local.story.map(item => item.id));
+      const remoteOnly = story.filter(item => !localIds.has(item.id));
+      if (remoteOnly.length) {
+        local.story = [...remoteOnly, ...local.story];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.activities = [...missing, ...this.activities];
+      this.jsonWriter.schedule();
+    }
+  }
+
   flush(): Promise<void> {
     return this.jsonWriter.flush();
   }

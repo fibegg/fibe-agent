@@ -164,12 +164,41 @@ describe('ConversationManagerService', () => {
     }
   });
 
-  test('rejects aliases that would share history on a case-insensitive volume', async () => {
+  test('restores legacy case variants when their directories are distinct', async () => {
+    const upper = 'Mixed-Case';
+    const lower = upper.toLowerCase();
+    const root = join(dataDir, 'conversations');
+    mkdirSync(join(root, upper), { recursive: true });
+    if (existsSync(join(root, lower))) {
+      const manager = createManager();
+      try {
+        manager.createWithId(upper);
+        expect(() => manager.createWithId(lower)).toThrow('directory is already in use');
+      } finally { await manager.onModuleDestroy(); }
+      return;
+    }
+    mkdirSync(join(root, lower));
+    const ids = [upper, lower];
+    const createdAt = '2025-01-01T00:00:00.000Z';
+    writeFileSync(join(root, 'index.json'), JSON.stringify(ids.map(id => ({ id, title: id, createdAt, lastMessageAt: createdAt }))));
+    for (const id of ids) {
+      writeFileSync(join(root, id, 'messages.json'), JSON.stringify([{ id, role: 'user', body: id, created_at: createdAt }]));
+    }
     const manager = createManager();
     try {
-      manager.createWithId('Mixed-Case');
-      expect(() => manager.createWithId('mixed-case')).toThrow('differs only by case');
-      expect(manager.get('mixed-case')).toBeUndefined();
+      for (const id of ids) expect(manager.get(id)?.messageStore.all().map(row => row.body)).toEqual([id]);
+    } finally { await manager.onModuleDestroy(); }
+    expect(JSON.parse(readFileSync(join(root, 'index.json'), 'utf8')).map((row: { id: string }) => row.id)).toEqual(expect.arrayContaining(ids));
+  });
+
+  test('does not append a resend notice for an identified turn already settled on disk', async () => {
+    const manager = createManager();
+    const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
+    try {
+      manager.markTurnStarted(id, requestId);
+      expect(await manager.recoverInterruptedTurns()).not.toContain(id);
+      expect(existsSync(join(manager.dataDirFor(id), TURN_MARKER_FILE))).toBe(false);
+      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)?.replyMessageId).toBeString();
     } finally { await manager.onModuleDestroy(); }
   });
 
@@ -207,7 +236,7 @@ describe('ConversationManagerService', () => {
         const row = replacement.add('user', 'replacement');
         await replacement.flush(true);
         fault.mockRestore();
-        expect(reopened['retryTombstonedCleanup']()).toBe(0);
+        expect(reopened['retryRetiredCleanup']()).toBe(0);
         expect(readFileSync(join(reopened.dataDirFor(id), 'messages.json'), 'utf8')).toContain(row.id);
       } finally { await reopened.onModuleDestroy(); }
     } finally {
@@ -217,102 +246,62 @@ describe('ConversationManagerService', () => {
     }
   });
 
-  test('delete returns false and retains the bundle if generation invalidation fails', async () => {
+  test.each(['rename', 'directory sync'] as const)('failed delete preserves the bundle, history and generation after %s faults', async phase => {
     const manager = createManager();
     const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
     const directory = manager.dataDirFor(id);
-    const history = readFileSync(join(directory, 'messages.json'), 'utf8');
-    const generationPath = join(directory, 'message-store-generation.json');
-    const savedGeneration = readFileSync(generationPath, 'utf8');
-    const conversations = structuredClone(manager.list());
-    const messages = structuredClone(bundle.messageStore.all());
-    const open = fs.openSync;
-    const invalidateFault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
-      if (typeof path === 'string' && path.startsWith(`${generationPath}.`)) {
-        throw new Error('generation invalidation failed');
-      }
-      return open(path, flags, mode);
-    });
-    try {
-      expect(await manager.delete(id)).toBe(false);
-      expect(manager.get(id)).toBe(bundle);
-      expect(manager.list()).toEqual(conversations);
-      expect(bundle.messageStore.all()).toEqual(messages);
-      expect(bundle.messageStore.matchesGeneration(generation)).toBe(true);
-      expect(readFileSync(join(directory, 'messages.json'), 'utf8')).toBe(history);
-      expect(readFileSync(generationPath, 'utf8')).toBe(savedGeneration);
-      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
-    } finally {
-      invalidateFault.mockRestore();
-      await bundle.messageStore.onModuleDestroy();
-      await manager.onModuleDestroy();
-    }
-  });
-
-  test('delete retains the bundle and closes lookup when generation directory sync fails after rename', async () => {
-    const manager = createManager();
-    const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
-    const directory = manager.dataDirFor(id);
-    const generationPath = join(directory, 'message-store-generation.json');
     const historyPath = join(directory, 'messages.json');
     const history = readFileSync(historyPath, 'utf8');
-    const open = fs.openSync;
+    const rename = fs.renameSync;
     const sync = fs.fsyncSync;
-    let directoryFd: number | undefined;
-    let failedGeneration: string | undefined;
-    const trackDirectory = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
-      const fd = open(path, flags, mode);
-      if (path === directory && flags === 'r') directoryFd = fd;
-      return fd;
+    let renamed = false;
+    const retirementRename = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (from === directory) {
+        if (phase === 'rename') throw new Error('injected rename failure');
+        rename(from, to);
+        renamed = true;
+        return;
+      }
+      rename(from, to);
     });
-    const failSync = spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
-      if (fd === directoryFd) {
-        failedGeneration = JSON.parse(readFileSync(generationPath, 'utf8')).generation;
-        throw Object.assign(new Error('generation directory sync failed'), { code: 'EIO' });
+    const retirementSync = spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+      if (phase === 'directory sync' && renamed) {
+        renamed = false;
+        throw new Error('injected directory sync failure');
       }
       sync(fd);
     });
     try {
       expect(await manager.delete(id)).toBe(false);
-      expect(failedGeneration).toBeString();
-      expect(failedGeneration).not.toBe(generation);
       expect(manager.get(id)).toBe(bundle);
-      expect(manager.list()).toContainEqual(expect.objectContaining({ id }));
       expect(readFileSync(historyPath, 'utf8')).toBe(history);
-      expect(bundle.messageStore.matchesGeneration(failedGeneration)).toBe(true);
-      expect(bundle.messageStore.matchesReplyScope(failedGeneration!)).toBe(false);
-      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
-      expect(bundle.messageStore.getCommittedRequestState(requestId, failedGeneration!)).toBeUndefined();
+      expect(bundle.messageStore.matchesGeneration(generation)).toBe(true);
+      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)?.replyMessageId).toBeString();
     } finally {
-      failSync.mockRestore();
-      trackDirectory.mockRestore();
-      await bundle.messageStore.onModuleDestroy();
+      retirementRename.mockRestore();
+      retirementSync.mockRestore();
       await manager.onModuleDestroy();
     }
   });
 
-  test('startup retry cleans tombstoned conversation directories', () => {
-    const conversationsDir = join(dataDir, 'conversations');
-    const staleDir = join(conversationsDir, 'stale-conversation');
-    const tombstonesPath = join(conversationsDir, 'tombstones.json');
-    mkdirSync(staleDir, { recursive: true });
-    writeFileSync(join(staleDir, 'leftover.txt'), 'stale', 'utf8');
-    writeFileSync(
-      tombstonesPath,
-      JSON.stringify([
-        {
-          id: 'stale-conversation',
-          dir: staleDir,
-          tombstonedAt: new Date().toISOString(),
-        },
-      ]),
-      'utf8',
-    );
-
-    createManager();
-
-    expect(existsSync(staleDir)).toBe(false);
-    expect(existsSync(tombstonesPath)).toBe(false);
+  test('preserves legacy tombstone directories and restores one with a live index entry', async () => {
+    const root = join(dataDir, 'conversations');
+    const ids = ['reserved-deletion', 'replacement'];
+    const createdAt = '2025-01-01T00:00:00.000Z';
+    for (const id of ids) {
+      const dir = join(root, id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'messages.json'), JSON.stringify([{ id, role: 'user', body: id, created_at: createdAt }]));
+    }
+    writeFileSync(join(root, 'tombstones.json'), JSON.stringify(ids.map(id => ({ id, dir: join(root, id), tombstonedAt: createdAt }))));
+    writeFileSync(join(root, 'index.json'), JSON.stringify([{ id: ids[1], title: ids[1], createdAt, lastMessageAt: createdAt }]));
+    const manager = createManager();
+    try {
+      expect(manager.get(ids[1])?.messageStore.all()[0]?.body).toBe(ids[1]);
+      expect(manager.get(ids[0])).toBeUndefined();
+      expect(() => manager.createWithId(ids[0])).toThrow('pending removal');
+      for (const id of ids) expect(existsSync(join(root, id, 'messages.json'))).toBe(true);
+    } finally { await manager.onModuleDestroy(); }
   });
 
   test('getClaudeSessionMarker returns null when no marker exists', () => {

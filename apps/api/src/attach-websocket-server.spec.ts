@@ -353,7 +353,7 @@ describe('attachWebSocketServer: activity snapshot opt-out', () => {
 });
 
 describe('attachWebSocketServer: session takeover', () => {
-  it('calls sessionRegistry.destroy on the oldest session when limit is reached', () => {
+  it('detaches the oldest socket without forcing destruction on its session', () => {
     const server = new EventEmitter();
     const localSessions: Array<{
       sessionId: string;
@@ -410,7 +410,8 @@ describe('attachWebSocketServer: session takeover', () => {
     const oldestId = localSessions[0].sessionId;
 
     wss.emit('connection', makeWsStub(), makeReq('/ws'));
-    expect(localRegistry.destroy).toHaveBeenCalledWith(oldestId);
+    expect(localRegistry.detach).toHaveBeenCalledWith(oldestId);
+    expect(localRegistry.destroy).not.toHaveBeenCalled();
     expect(ws(sockets[0]).close).toHaveBeenCalledWith(
       4002,
       'Session taken over by another client',
@@ -474,7 +475,8 @@ describe('attachWebSocketServer: session takeover', () => {
     const oldestId = localSessions[0].sessionId;
 
     wss.emit('connection', makeWsStub(), makeReq('/ws'));
-    expect(localRegistry.destroy).toHaveBeenCalledWith(oldestId);
+    expect(localRegistry.detach).toHaveBeenCalledWith(oldestId);
+    expect(localRegistry.destroy).not.toHaveBeenCalled();
     expect(ws(sockets[0]).close).toHaveBeenCalledWith(
       4002,
       'Session taken over by another client',
