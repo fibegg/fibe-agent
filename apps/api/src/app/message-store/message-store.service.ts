@@ -55,6 +55,7 @@ export interface StoredApiRequest {
 
 type Publication = { file: string; directory: string };
 type GenerationMetadata = { generation: string; publication?: Publication; unconfirmed?: true };
+type ReceiptMutation = () => () => void;
 
 export interface CommittedRequestState {
   requestId: string;
@@ -115,6 +116,7 @@ export class MessageStoreService implements OnModuleDestroy {
       () => this.messages,
       this.config.getEncryptionKey(),
       200, // debounce: rapid successive writes coalesce into one atomic flush
+      () => this.latchDeliveryLookup(),
     );
 
     if (existsSync(this.storePath)) {
@@ -244,8 +246,12 @@ export class MessageStoreService implements OnModuleDestroy {
     MessageStoreService.unavailablePaths.add(resolve(this.storePath));
   }
 
+  private deliveryLookupLatched(): boolean {
+    return MessageStoreService.unavailablePaths.has(resolve(this.storePath));
+  }
+
   private lookupUnavailable(): boolean {
-    if (this.corruptHistory || MessageStoreService.unavailablePaths.has(resolve(this.storePath))) return true;
+    if (this.corruptHistory || this.deliveryLookupLatched()) return true;
     const dir = dirname(this.storePath);
     const parent = dirname(dir);
     if (basename(parent) !== 'conversations') return false;
@@ -283,11 +289,12 @@ export class MessageStoreService implements OnModuleDestroy {
     return generation;
   }
 
-  private writeDurably(path: string, content: string, identify = false): string | undefined {
+  private writeDurably(path: string, content: string, identify = false, syncDirectory = true): string | undefined {
     const dir = dirname(path);
     mkdirSync(dir, { recursive: true });
     const temporary = `${path}.${randomUUID()}.tmp`;
     let version: string | undefined;
+    let renamed = false;
     try {
       const fd = openSync(temporary, 'wx', 0o600);
       try {
@@ -296,9 +303,12 @@ export class MessageStoreService implements OnModuleDestroy {
         if (identify) version = fileVersion(fstatSync(fd, { bigint: true }));
       } finally { closeSync(fd); }
       renameSync(temporary, path);
-      const directoryFd = openSync(dir, 'r');
-      try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
-    } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+      renamed = true;
+      if (syncDirectory) {
+        const directoryFd = openSync(dir, 'r');
+        try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
+      }
+    } finally { if (!renamed && existsSync(temporary)) unlinkSync(temporary); }
     return version;
   }
 
@@ -423,8 +433,8 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
-  flush(strict = false): Promise<void> {
-    return this.jsonWriter.flush(strict);
+  flush(strict = false, checkpoint?: Promise<void>): Promise<void> {
+    return checkpoint ?? this.jsonWriter.flush(strict);
   }
 
   flushRequestAdmission(generation: string | undefined): Promise<void> {
@@ -435,7 +445,7 @@ export class MessageStoreService implements OnModuleDestroy {
     const request = this.indexById.get(id)?.apiRequest;
     if (!request) throw new StoreGenerationChangedError();
     this.assertGeneration(request.storeGeneration);
-    await this.checkpoint(request.storeGeneration, () => {
+    await this.checkpoint(request.storeGeneration, () => () => {
       const previous = request.outcome;
       request.outcome = { ...outcome };
       return () => { request.outcome = previous; };
@@ -467,20 +477,22 @@ export class MessageStoreService implements OnModuleDestroy {
       const ownsReply = canPublish && (state === 'completed' || state === 'failed') && reply?.request === request &&
         reply.message.role === 'assistant' && reply.message.replyRequestId === id &&
         this.messages.includes(reply.message) && reply.isCurrent();
-      request.state = state;
-      if (ownsReply) {
-        request.replyMessageId = reply.message.id;
-        request.replyPublication = true;
-      } else if (state !== previous) {
-        delete request.replyMessageId;
-        delete request.replyPublication;
-      }
       return () => {
-        request.state = previous;
-        if (previousReply === undefined) delete request.replyMessageId;
-        else request.replyMessageId = previousReply;
-        if (previousPublication === undefined) delete request.replyPublication;
-        else request.replyPublication = previousPublication;
+        request.state = state;
+        if (ownsReply) {
+          request.replyMessageId = reply.message.id;
+          request.replyPublication = true;
+        } else if (state !== previous) {
+          delete request.replyMessageId;
+          delete request.replyPublication;
+        }
+        return () => {
+          request.state = previous;
+          if (previousReply === undefined) delete request.replyMessageId;
+          else request.replyMessageId = previousReply;
+          if (previousPublication === undefined) delete request.replyPublication;
+          else request.replyPublication = previousPublication;
+        };
       };
     });
     if (state === 'running') {
@@ -489,7 +501,7 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
-  private async checkpoint(generation?: string, prepare?: (canPublish: boolean) => (() => void) | undefined): Promise<void> {
+  private async checkpoint(generation?: string, prepare?: (canPublish: boolean) => ReceiptMutation | undefined): Promise<void> {
     const written = this.jsonWriter.scheduleCheckpoint(() => {
       let rollback: (() => void) | undefined;
       try {
@@ -498,9 +510,11 @@ export class MessageStoreService implements OnModuleDestroy {
         const metadata = generation ? this.readGenerationMetadata() : undefined;
         if (metadata?.publication && !this.matchesPublication(metadata.publication)) this.latchDeliveryLookup();
         const canPublish = !!metadata && metadata.generation === generation && !metadata.unconfirmed && !this.lookupUnavailable();
+        const apply = prepare?.(canPublish);
+        if (canPublish && this.deliveryLookupLatched()) throw new Error('Cannot confirm the active history scope');
         // This is synchronous inside the writer queue. A reader before it starts sees the previous file and proof.
         if (canPublish) this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true }));
-        rollback = prepare?.(canPublish);
+        rollback = apply?.();
         const json = JSON.stringify(this.messages, null, 2);
         const key = this.config.getEncryptionKey();
         const file = this.writeDurably(this.storePath, key ? encryptData(json, key) : json, canPublish);
@@ -508,7 +522,8 @@ export class MessageStoreService implements OnModuleDestroy {
           if (!file || !this.matchesPublication({ file, directory }) || this.readGeneration() !== generation) {
             throw new Error('Cannot confirm the active history publication');
           }
-          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication: { file, directory } }));
+          // History and its directory are synced. If this final rename is lost, the durable guard stays in place.
+          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication: { file, directory } }), false, false);
         }
       } catch (error) {
         rollback?.();
@@ -521,7 +536,7 @@ export class MessageStoreService implements OnModuleDestroy {
         throw error;
       }
     });
-    await Promise.all([this.flush(true), written]);
+    await Promise.all([this.flush(true, written), written]);
   }
 
   updateRequestQueueOrder(id: string, queueOrder: number): void {

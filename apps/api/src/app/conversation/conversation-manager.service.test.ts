@@ -1,4 +1,5 @@
-import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
+import { describe, expect, test, beforeEach, afterEach, spyOn } from 'bun:test';
+import * as fs from 'node:fs';
 import {
   existsSync,
   mkdirSync,
@@ -122,6 +123,85 @@ describe('ConversationManagerService', () => {
     expect(ok).toBe(true);
     expect(existsSync(convDir)).toBe(false);
     expect(manager.list().find((m) => m.id === meta.id)).toBeUndefined();
+  });
+
+  async function createLinkedConversation(manager: ConversationManagerService) {
+    const id = 'linked-project';
+    const requestId = 'c1111111-1111-4111-8111-111111111111';
+    manager.createWithId(id);
+    const bundle = manager.get(id)!;
+    const store = bundle.messageStore;
+    const generation = store.deliveryGeneration();
+    const request = { state: 'running' as const, storeGeneration: generation, text: 'request', fingerprint: 'request', busyPolicy: 'reject' as const };
+    store.add('user', request.text, undefined, undefined, undefined, { id: requestId, metadata: request });
+    await store.flushRequestAdmission(generation);
+    const reply = store.add('assistant', 'reply', undefined, undefined, undefined, undefined, undefined, undefined, requestId);
+    await store.updateRequestState(requestId, 'completed', {
+      request, message: reply, isCurrent: () => store.matchesGeneration(generation),
+    });
+    expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
+    return { id, requestId, generation, bundle };
+  }
+
+  test('delete invalidates the old delivery before reuse even when cleanup and tombstone writes fail', async () => {
+    const manager = createManager();
+    const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
+    const directory = manager.dataDirFor(id);
+    const tombstones = join(dataDir, 'conversations', 'tombstones.json');
+    const remove = fs.rmSync;
+    const write = fs.writeFileSync;
+    const cleanupFault = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+      if (path === directory) throw new Error('conversation cleanup failed');
+      return remove(path, options);
+    });
+    const tombstoneFault = spyOn(fs, 'writeFileSync').mockImplementation((path, data, options) => {
+      if (path === tombstones) throw new Error('tombstone write failed');
+      return write(path, data, options);
+    });
+    try { expect(manager.delete(id)).toBe(true); }
+    finally {
+      cleanupFault.mockRestore();
+      tombstoneFault.mockRestore();
+      clearTimeout(manager['cleanupRetryTimer']);
+    }
+    expect(manager.get(id)).toBeUndefined();
+    expect(existsSync(tombstones)).toBe(false);
+    manager.createWithId(id);
+    const recreated = manager.get(id)!.messageStore;
+    try {
+      expect(recreated.all().some(message => message.id === requestId)).toBe(true);
+      expect(recreated.matchesGeneration(generation)).toBe(false);
+      expect(recreated.getCommittedRequestState(requestId, generation)).toBeUndefined();
+    } finally {
+      await bundle.messageStore.onModuleDestroy();
+      await recreated.onModuleDestroy();
+      await manager.onModuleDestroy();
+    }
+  });
+
+  test('delete returns false and retains the bundle if generation invalidation fails', async () => {
+    const manager = createManager();
+    const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
+    const directory = manager.dataDirFor(id);
+    const history = readFileSync(join(directory, 'messages.json'), 'utf8');
+    const open = fs.openSync;
+    const invalidateFault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+      if (typeof path === 'string' && path.startsWith(join(directory, 'message-store-generation.json.'))) {
+        throw new Error('generation invalidation failed');
+      }
+      return open(path, flags, mode);
+    });
+    try {
+      expect(manager.delete(id)).toBe(false);
+      expect(manager.get(id)).toBe(bundle);
+      expect(bundle.messageStore.matchesGeneration(generation)).toBe(true);
+      expect(readFileSync(join(directory, 'messages.json'), 'utf8')).toBe(history);
+      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
+    } finally {
+      invalidateFault.mockRestore();
+      await bundle.messageStore.onModuleDestroy();
+      await manager.onModuleDestroy();
+    }
   });
 
   test('startup retry cleans tombstoned conversation directories', () => {

@@ -14,6 +14,7 @@ export class SequentialJsonWriter {
     private readonly getSnapshot: () => unknown,
     private readonly encryptionKey?: string,
     private readonly debounceMs = 0,
+    private readonly onWriteFailure?: () => void,
   ) {}
 
   /** Schedules an immediate chained write or a debounced one. */
@@ -33,8 +34,12 @@ export class SequentialJsonWriter {
 
   /** Put an identified checkpoint in the same writer queue as ordinary snapshots. */
   scheduleCheckpoint(write: () => void): Promise<void> {
-    this.destroy();
-    const checkpoint = this.chain.then(write);
+    const checkpoint = this.chain.then(() => {
+      const pending = this.debounceTimer;
+      write();
+      // Only a successful snapshot has covered the independently scheduled write.
+      if (pending !== null && this.debounceTimer === pending) this.destroy();
+    });
     this.chain = checkpoint.then(
       () => { this.writeError = undefined; },
       (error: unknown) => { this.writeError = error; },
@@ -69,6 +74,7 @@ export class SequentialJsonWriter {
       })
       .catch((err) => {
         this.writeError = err;
+        this.onWriteFailure?.();
         console.error('SequentialJsonWriter failed:', err);
       });
   }
@@ -126,12 +132,14 @@ export class SequentialJsonWriter {
       handle = await open(dir, 'r');
       await handle.sync();
     } catch {
+      this.onWriteFailure?.();
       /* Best-effort: some filesystems do not allow fsync on directories. */
     } finally {
       if (handle) {
         try {
           await handle.close();
         } catch {
+          this.onWriteFailure?.();
           /* ignore close errors */
         }
       }

@@ -240,11 +240,21 @@ export class ConversationManagerService implements OnModuleDestroy {
 
   delete(id: string): boolean {
     if (this.isProtected(id)) return false;
-    if (!this.bundles.has(id)) return false;
+    const bundle = this.bundles.get(id);
+    if (!bundle) return false;
+    try {
+      bundle.messageStore.invalidateDeliveryGeneration();
+    } catch (error) {
+      this.logger.warn(`Failed to invalidate deliveries for ${id}: ${error}`);
+      return false;
+    }
     this.bundles.delete(id);
     this.flushIndex();
     const dir = this.convDir(id);
-    if (!this.removeConversationDir(id, dir)) this.markTombstoned(id, dir);
+    if (!this.removeConversationDir(id, dir)) {
+      bundle.messageStore.latchDeliveryLookup();
+      this.markTombstoned(id, dir);
+    }
     this.logger.log(`Conversation deleted: ${id}`);
     return true;
   }

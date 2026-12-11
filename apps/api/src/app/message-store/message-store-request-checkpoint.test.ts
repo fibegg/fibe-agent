@@ -256,3 +256,79 @@ test('a settlement cannot link an assistant row with a different public owner', 
     requestId, executionState: 'completed', replyMessageId: null,
   });
 }));
+
+test('an aborting checkpoint preserves an independently scheduled web history write', () => withStore(async (store, dir) => {
+  const { settle } = await admit(store);
+  const webMessage = store.add('user', 'independent web chat message');
+  const open = fs.openSync;
+  const fault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+    if (typeof path === 'string' && path.startsWith(join(dir, 'message-store-generation.json.'))) {
+      throw new Error('guard open failed');
+    }
+    return open(path, flags, mode);
+  });
+  try { await expect(settle()).rejects.toThrow('guard open failed'); }
+  finally { fault.mockRestore(); }
+  await store.flush(true);
+  const reopened = openStore(dir);
+  try {
+    expect(reopened.getById(webMessage.id)?.body).toBe(webMessage.body);
+    expect(reopened.getById(requestId)?.apiRequest?.state).toBe('running');
+  } finally { await reopened.onModuleDestroy(); }
+}));
+
+test('a proof is published after all directory operations that could reject the settlement', () => withStore(async (store, dir) => {
+  const { generation, reply, settle } = await admit(store);
+  const sidecar = join(dir, 'message-store-generation.json');
+  const priorProof = fs.readFileSync(sidecar, 'utf8');
+  const open = fs.openSync;
+  let proofExposed = false;
+  const fault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+    if (path === dir) {
+      const sidecarContents = fs.readFileSync(sidecar, 'utf8');
+      if (sidecarContents !== priorProof && JSON.parse(sidecarContents).publication) {
+        proofExposed = true;
+        throw new Error('directory open failed after proof rename');
+      }
+    }
+    if (proofExposed && typeof path === 'string' && path.startsWith(`${sidecar}.`)) {
+      throw new Error('could not restore the guard');
+    }
+    return open(path, flags, mode);
+  });
+  try { await settle(); }
+  finally { fault.mockRestore(); }
+  expect(proofExposed).toBe(false);
+  expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
+  const reopened = openStore(dir);
+  try {
+    expect(reopened.getCommittedRequestState(requestId, generation)).toEqual({
+      requestId, executionState: 'completed', replyMessageId: reply.id,
+    });
+  } finally { await reopened.onModuleDestroy(); }
+}));
+
+test('a failed ordinary removal publication latches the path for another live store', () => withStore(async (store, dir) => {
+  const { generation, reply, settle } = await admit(store);
+  await settle();
+  expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
+  const other = openStore(dir);
+  try {
+    other.hydrate(other.all().filter(message => message.id !== reply.id));
+    const open = asyncFs.open;
+    const fault = spyOn(asyncFs, 'open').mockImplementation((path, flags, mode) => {
+      if (typeof path === 'string' && path.startsWith(join(dir, '.messages.json.'))) {
+        return Promise.reject(new Error('ordinary temp open failed'));
+      }
+      return open(path, flags, mode);
+    });
+    try { await expect(other.flush(true)).rejects.toThrow('ordinary temp open failed'); }
+    finally { fault.mockRestore(); }
+    expect(store.getById(reply.id)).toBe(reply);
+    expect(JSON.parse(fs.readFileSync(join(dir, 'messages.json'), 'utf8')).some((message: { id: string }) => message.id === reply.id)).toBe(true);
+    expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();
+    const sameProcess = openStore(dir);
+    try { expect(sameProcess.getCommittedRequestState(requestId, generation)).toBeUndefined(); }
+    finally { await sameProcess.onModuleDestroy(); }
+  } finally { await other.onModuleDestroy(); }
+}));
