@@ -57,7 +57,7 @@ async function waitForPostInitOutput(): Promise<string> {
     });
     expect(res.status).toBe(200);
     const body = await res.json() as { state: string; output?: string };
-    if (body.state === 'done') return body.output ?? '';
+    if (body.state === 'succeeded') return body.output ?? '';
     await Bun.sleep(100);
   }
   throw new Error('post-init script did not finish in time');
