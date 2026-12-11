@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ValidationPipe } from '@nestjs/common';
@@ -216,10 +217,10 @@ describe('Conversation delivery HTTP routes', () => {
         invalidateDeliveryGeneration();
         deletionEffects.push(['generation invalidated', messageStore.matchesGeneration(generation)]);
       });
-      const removeConversationDir = manager['removeConversationDir'].bind(manager);
-      const cleanup = spyOn(manager, 'removeConversationDir').mockImplementation((conversationId, dir) => {
-        deletionEffects.push(['cleanup', conversationId, dir]);
-        return removeConversationDir(conversationId, dir);
+      const remove = fs.rmSync;
+      const cleanup = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+        if (path === directory) deletionEffects.push(['cleanup', directory]);
+        return remove(path, options);
       });
       try {
         const res = await deleteConversation(id);
@@ -231,7 +232,7 @@ describe('Conversation delivery HTTP routes', () => {
           ['generation invalidated', false],
           ['broadcast', WS_EVENT.CONVERSATION_DELETED, { id }],
           ['destroyConversation', id],
-          ['cleanup', id, directory],
+          ['cleanup', directory],
         ]);
       } finally {
         invalidate.mockRestore();

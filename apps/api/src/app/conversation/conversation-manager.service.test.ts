@@ -232,6 +232,48 @@ describe('ConversationManagerService', () => {
     }
   });
 
+  test('delete retains the bundle and closes lookup when generation directory sync fails after rename', async () => {
+    const manager = createManager();
+    const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
+    const directory = manager.dataDirFor(id);
+    const generationPath = join(directory, 'message-store-generation.json');
+    const historyPath = join(directory, 'messages.json');
+    const history = readFileSync(historyPath, 'utf8');
+    const open = fs.openSync;
+    const sync = fs.fsyncSync;
+    let directoryFd: number | undefined;
+    let failedGeneration: string | undefined;
+    const trackDirectory = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+      const fd = open(path, flags, mode);
+      if (path === directory && flags === 'r') directoryFd = fd;
+      return fd;
+    });
+    const failSync = spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+      if (fd === directoryFd) {
+        failedGeneration = JSON.parse(readFileSync(generationPath, 'utf8')).generation;
+        throw Object.assign(new Error('generation directory sync failed'), { code: 'EIO' });
+      }
+      sync(fd);
+    });
+    try {
+      expect(manager.delete(id)).toBe(false);
+      expect(failedGeneration).toBeString();
+      expect(failedGeneration).not.toBe(generation);
+      expect(manager.get(id)).toBe(bundle);
+      expect(manager.list()).toContainEqual(expect.objectContaining({ id }));
+      expect(readFileSync(historyPath, 'utf8')).toBe(history);
+      expect(bundle.messageStore.matchesGeneration(failedGeneration)).toBe(true);
+      expect(bundle.messageStore.matchesReplyScope(failedGeneration!)).toBe(false);
+      expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
+      expect(bundle.messageStore.getCommittedRequestState(requestId, failedGeneration!)).toBeUndefined();
+    } finally {
+      failSync.mockRestore();
+      trackDirectory.mockRestore();
+      await bundle.messageStore.onModuleDestroy();
+      await manager.onModuleDestroy();
+    }
+  });
+
   test('startup retry cleans tombstoned conversation directories', () => {
     const conversationsDir = join(dataDir, 'conversations');
     const staleDir = join(conversationsDir, 'stale-conversation');

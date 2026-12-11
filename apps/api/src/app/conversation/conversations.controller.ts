@@ -109,10 +109,12 @@ export class ConversationsController {
     if (!this.convManager.get(id)) {
       throw new NotFoundException('Conversation not found');
     }
-    return { ok: this.convManager.delete(id, () => {
-      this.sessionRegistry.broadcast(WS_EVENT.CONVERSATION_DELETED, { id });
-      this.sessionRegistry.destroyConversation(id);
-    }) };
+    return {
+      ok: this.convManager.delete(id, () => {
+        this.sessionRegistry.broadcast(WS_EVENT.CONVERSATION_DELETED, { id });
+        this.sessionRegistry.destroyConversation(id);
+      }),
+    };
   }
 
   @Get(':id/messages')

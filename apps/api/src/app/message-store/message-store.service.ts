@@ -352,6 +352,7 @@ export class MessageStoreService implements OnModuleDestroy {
     try {
       if (existsSync(this.generationPath) || this.messages.some((message) => message.apiRequest)) this.writeGeneration();
     } catch (error) {
+      // A failure syncing the directory can leave the replacement generation visible.
       this.latchDeliveryLookup();
       throw error;
     }
