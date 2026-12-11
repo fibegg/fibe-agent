@@ -4,7 +4,8 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ValidationPipe } from '@nestjs/common';
-import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { createHttpAdapter } from '../../http-adapter';
 import { Test } from '@nestjs/testing';
 import { WS_EVENT } from '@shared/ws-constants';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
@@ -88,7 +89,7 @@ describe('Conversation delivery HTTP routes', () => {
         { provide: ProviderTrafficStoreService, useValue: {} },
       ],
     }).compile();
-    app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
+    app = module.createNestApplication<NestFastifyApplication>(createHttpAdapter());
     app.setGlobalPrefix('api');
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
     app.useGlobalFilters(new GlobalHttpExceptionFilter());
@@ -153,6 +154,29 @@ describe('Conversation delivery HTTP routes', () => {
       });
     },
   );
+
+  test('serves admitted receipts for the longest supported conversation ID', async () => {
+    const conversation = 'x'.repeat(128);
+    manager.createWithId(conversation);
+    const { messageStore } = manager.getOrCreate(conversation);
+    const generation = messageStore.deliveryGeneration();
+    const metadata: StoredApiRequest = { storeGeneration: generation, conversationId: conversation,
+      state: 'pending', text: 'request', fingerprint: 'fixture', busyPolicy: 'queue' };
+    messageStore.add('user', metadata.text, undefined, undefined, undefined, { id: requestId, metadata });
+    await messageStore.flushRequestAdmission(generation);
+    expect((await get(requestId, `?storeGeneration=${generation}`, conversation)).json()).toEqual({
+      requestId, executionState: 'pending', replyMessageId: null,
+    });
+  });
+
+  test('uses fixed errors before routing and omits the request target', async () => {
+    const tooLong = await get('x'.repeat(129));
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json()).toEqual({ statusCode: 400, message: 'Invalid requestId', error: 'BadRequestException' });
+    const malformed = await get('%zz', '?token=fixture-only-value');
+    expect(malformed.statusCode).toBe(400);
+    expect(malformed.json()).toEqual({ statusCode: 400, message: 'Invalid URL', error: 'BadRequestException' });
+  });
 
   test.each([
     ['unknown request', 'thread-a', unknownRequestId, () => storeGeneration],

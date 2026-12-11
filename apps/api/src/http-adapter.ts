@@ -1,4 +1,5 @@
 import { FastifyAdapter } from '@nestjs/platform-fastify';
+import type { FastifyServerOptions } from 'fastify';
 
 /**
  * Clients reach the agent through the Host's reverse proxy, which connects
@@ -13,5 +14,21 @@ import { FastifyAdapter } from '@nestjs/platform-fastify';
 export const TRUSTED_PROXIES = 'loopback, linklocal, uniquelocal';
 
 export function createHttpAdapter(): FastifyAdapter {
-  return new FastifyAdapter({ trustProxy: TRUSTED_PROXIES });
+  const options: FastifyServerOptions = {
+    trustProxy: TRUSTED_PROXIES,
+    routerOptions: {
+      maxParamLength: 128,
+      onBadUrl: (_path, _request, reply) => {
+        reply.writeHead(400, { 'Content-Type': 'application/json' });
+        reply.end(JSON.stringify({ statusCode: 400, message: 'Invalid URL', error: 'BadRequestException' }));
+      },
+      onMaxParamLength: (path, request, reply) => {
+        const requestState = request.method === 'GET' && /^\/api\/conversations\/[^/?]{1,128}\/requests\/[^/?]+\/?$/.test(path.split('?')[0]);
+        const statusCode = requestState ? 400 : 414;
+        reply.writeHead(statusCode, { 'Content-Type': 'application/json' });
+        reply.end(JSON.stringify({ statusCode, message: requestState ? 'Invalid requestId' : 'URL parameter too long', error: 'BadRequestException' }));
+      },
+    },
+  };
+  return new FastifyAdapter(options);
 }

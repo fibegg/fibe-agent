@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { BadRequestException } from '@nestjs/common';
-import type { MultipartFileResult } from './uploads-handler';
+import { translateUploadLimit, type MultipartFileResult } from './uploads-handler';
 
 export async function readMultipartUploadFile(req: FastifyRequest): Promise<MultipartFileResult> {
   const multipartRequest = req as unknown as {
@@ -17,7 +17,8 @@ export async function readMultipartUploadFile(req: FastifyRequest): Promise<Mult
     const file = await multipartRequest.file();
     if (!file) throw new Error('No file uploaded');
     return file;
-  } catch {
+  } catch (error) {
+    translateUploadLimit(error);
     throw new BadRequestException('No file uploaded');
   }
 }

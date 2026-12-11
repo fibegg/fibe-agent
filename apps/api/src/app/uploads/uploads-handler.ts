@@ -1,5 +1,5 @@
 import type { AttachmentMetadata } from '@shared/types';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, PayloadTooLargeException } from '@nestjs/common';
 
 const AUDIO_MIMES = new Set([
   'audio/webm',
@@ -122,6 +122,12 @@ export function contentTypeFromFilename(filename: string): string {
   return EXT_TO_MIME[ext] || 'application/octet-stream';
 }
 
+export function translateUploadLimit(error: unknown): void {
+  if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'FST_REQ_FILE_TOO_LARGE') {
+    throw new PayloadTooLargeException('FST_REQ_FILE_TOO_LARGE');
+  }
+}
+
 export async function processUploadFile(
   fileResult: MultipartFileResult,
   saveFromBuffer: (buffer: Buffer, mimetype: string, originalFilename?: string) => string | Promise<string>
@@ -129,7 +135,10 @@ export async function processUploadFile(
   if (!fileResult) throw new BadRequestException('No file uploaded');
   const mimetype = fileResult.mimetype ?? 'application/octet-stream';
   validateUploadMimetype(mimetype);
-  const buffer = await fileResult.toBuffer();
+  const buffer = await fileResult.toBuffer().catch((error: unknown) => {
+    translateUploadLimit(error);
+    throw error;
+  });
   const filename = await saveFromBuffer(buffer, mimetype, fileResult.filename);
   return { filename, storedFilename: filename, originalFilename: fileResult.filename?.split(/[\\/]/).pop() || filename,
     mediaType: mimetype, size: buffer.length, kind: mimetype.startsWith('image/') ? 'image' : 'document' };

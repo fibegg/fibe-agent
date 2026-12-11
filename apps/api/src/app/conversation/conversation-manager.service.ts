@@ -4,6 +4,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -284,7 +285,8 @@ export class ConversationManagerService implements OnModuleDestroy {
       this.syncDir(parent);
       bundle.messageStore.retire();
       bundle.activityStore.retire();
-      beforeCleanup?.();
+      try { beforeCleanup?.(); }
+      catch (error) { this.logger.warn(`Failed to interrupt retired conversation ${id}: ${error}`); }
       this.bundles.delete(id);
       this.flushIndex();
       return retired;
@@ -405,6 +407,9 @@ export class ConversationManagerService implements OnModuleDestroy {
       throw new Error('Conversation ID differs only by case from an existing conversation');
     }
     const dir = this.convDir(id);
+    if (!this.isProtected(id) && lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Conversation directory is a symbolic link');
+    }
     mkdirSync(dir, { recursive: true });
 
     const scopedConfig = new ConversationScopedConfig(

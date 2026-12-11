@@ -1,6 +1,8 @@
 import { describe, test, expect } from 'bun:test';
 import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
+import type { ArgumentsHost } from '@nestjs/common';
+import { GlobalHttpExceptionFilter } from '../http-exception.filter';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +16,10 @@ describe('mobile upload HTTP policy', () => {
     const uploads = new UploadsService({ getConversationDataDir: () => dir } as never);
     const controller = new UploadsController(uploads);
     const server = Fastify();
+    const filter = new GlobalHttpExceptionFilter();
+    server.setErrorHandler((error, _request, reply) => {
+      filter.catch(error, { switchToHttp: () => ({ getResponse: () => reply }) } as unknown as ArgumentsHost);
+    });
     await server.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
     server.post('/api/uploads', request => controller.uploadFile(request, 'default'));
     server.get('/api/uploads/:filename', (request, reply) => controller.getFile((request.params as { filename: string }).filename, 'default', reply));
@@ -32,6 +38,7 @@ describe('mobile upload HTTP policy', () => {
       expect(blocked.statusCode).toBe(400);
       const tooLarge = await upload('application/pdf', Buffer.alloc(20 * 1024 * 1024 + 1));
       expect(tooLarge.statusCode).toBe(413);
+      expect(tooLarge.json()).toEqual({ statusCode: 413, message: 'FST_REQ_FILE_TOO_LARGE', error: 'PayloadTooLargeException' });
     } finally {
       await server.close();
       rmSync(dir, { recursive: true, force: true });

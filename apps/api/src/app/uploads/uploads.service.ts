@@ -1,7 +1,7 @@
 import type { AttachmentMetadata } from '@shared/types';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -17,6 +17,13 @@ export interface ImageInfo {
   width?: number;
   height?: number;
   format?: string;
+}
+
+export function isImageDataUrl(value: string): boolean {
+  const match = /^data:image\/[A-Za-z0-9][A-Za-z0-9.+-]*;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return false;
+  const payload = match[1];
+  return payload.length % 4 !== 1 && (!payload.endsWith('=') || payload.length % 4 === 0) && Buffer.from(payload, 'base64').length > 0;
 }
 
 const DATA_URL_REGEX = /^data:([^;]+);base64,(.+)$/;
@@ -166,7 +173,8 @@ export class UploadsService {
   getPath(filename: string, conversationId = DEFAULT_CONVERSATION_ID): string | null {
     if (!this.isSafeFilename(filename)) return null;
     const path = join(this.getUploadsDir(conversationId), filename);
-    return existsSync(path) ? path : null;
+    try { return statSync(path, { throwIfNoEntry: false })?.isFile() ? path : null; }
+    catch { return null; }
   }
 
   getAttachmentMetadata(filename: string, conversationId = DEFAULT_CONVERSATION_ID, kind: AttachmentMetadata['kind'] = 'document'): AttachmentMetadata {

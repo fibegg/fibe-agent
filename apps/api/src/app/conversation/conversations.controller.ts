@@ -161,6 +161,7 @@ export class ConversationsController {
     const state = this.convManager.get(id)?.messageStore.getCommittedRequestState(
       requestId.toLowerCase(),
       storeGeneration,
+      id,
     );
     if (!state) throw new NotFoundException('Request not found');
     return state;

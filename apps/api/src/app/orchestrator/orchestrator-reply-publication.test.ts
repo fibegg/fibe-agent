@@ -65,6 +65,11 @@ function startRuntime(dir: string) {
       expect(reply).toBeDefined();
       expect(reply?.replyRequestId).toBeUndefined();
     },
+    async submitStory() {
+      await orchestrator.handleClientMessage(context, { action: WS_ACTION.SUBMIT_STORY,
+        story: [{ id: 'web-story', type: 'browser', message: 'settled', timestamp: new Date().toISOString() }],
+      });
+    },
     async close() {
       await Promise.all([conversations, messageStore, activityStore, model, effort, mode].map(store => store.onModuleDestroy()));
     },
@@ -116,6 +121,26 @@ test.each(['live', 'reopened'])('an identified turn gets a fresh reply proof aft
       requestId: secondRequest, executionState: 'completed', replyMessageId: secondReply,
     });
     expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toEqual(firstWithoutLink);
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('a browser story submitted after stream completion preserves the reply link on disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-story-publication-'));
+  const requestId = 'ab111111-1111-4111-8111-111111111111';
+  let runtime = startRuntime(dir);
+  try {
+    const generation = runtime.messageStore.deliveryGeneration();
+    const reply = await runtime.send(requestId, generation, 'story reply');
+    await runtime.submitStory();
+    expect(runtime.messageStore.getById(reply)?.story).toBeDefined();
+    expect(runtime.messageStore.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply);
+    await runtime.close();
+    runtime = startRuntime(dir);
+    expect(runtime.messageStore.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply);
   } finally {
     await runtime.close();
     rmSync(dir, { recursive: true, force: true });

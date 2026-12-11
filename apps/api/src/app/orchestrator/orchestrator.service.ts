@@ -32,7 +32,7 @@ import { EffortStoreService } from '../effort-store/effort-store.service';
 import { AgentModeStoreService } from '../agent-mode/agent-mode.store.service';
 import { createAgentModeTriggerStream, stripAgentModeTriggers } from '../agent-mode/agent-mode-trigger-stream';
 import { stripLeadingModeMarkers, withoutAnnouncedMode } from '../agent-mode/announced-mode-marker';
-import { UploadsService } from '../uploads/uploads.service';
+import { isImageDataUrl, UploadsService } from '../uploads/uploads.service';
 import type {
   AuthConnection,
   LogoutConnection,
@@ -324,16 +324,15 @@ export class OrchestratorService implements OnModuleInit {
 
   /**
    * Returns per-conversation MessageStore + ActivityStore for the given session.
-   * Falls back to the legacy singleton stores for the 'default' conversation so
-   * existing single-conversation installs are unaffected.
+   * Session callbacks must never create a conversation after it was removed.
    */
   private stores(ctx: SessionContext): {
     messageStore: MessageStoreService;
     activityStore: ActivityStoreService;
   } {
-    const { messageStore, activityStore } =
-      this.conversationManager.getOrCreate(ctx.conversationId);
-    return { messageStore, activityStore };
+    const bundle = this.conversationManager.get(ctx.conversationId);
+    if (!bundle || ctx.destroyed) throw new StoreGenerationChangedError();
+    return bundle;
   }
 
   private finishStreamDeps(ctx: SessionContext, owner?: RequestDelivery): FinishAgentStreamDeps {
@@ -746,11 +745,10 @@ export class OrchestratorService implements OnModuleInit {
     if (!text.trim() && (images?.length || attachmentFilenames?.length)) {
       const scope = this.resolveDeliveryScope(conversationId, false);
       if (!scope.accepted) return scope;
-      for (const filename of [...(images ?? []), ...(attachmentFilenames ?? [])]) {
-        if (filename.startsWith('data:')) continue;
-        if (!this.uploadsService.getPath(filename, scope.conversationId)) {
-          return { accepted: false, error: 'Uploaded file not found' };
-        }
+      const exists = (filename: string) => !!this.uploadsService.getPath(filename, scope.conversationId);
+      if (images?.some(image => !isImageDataUrl(image) && !exists(image)) ||
+          attachmentFilenames?.some(filename => !exists(filename))) {
+        return { accepted: false, error: 'Uploaded file not found' };
       }
     }
     const requestedConversationId = conversationId?.trim();
@@ -826,7 +824,7 @@ export class OrchestratorService implements OnModuleInit {
         return Promise.resolve({ accepted: false, error: 'Conversation not found' });
       }
       processing = this.sessionRegistry.processingForConversation(requestedConversationId) ??
-        this.sessionRegistry.sessionsForConversation(requestedConversationId).find(ctx => ctx.queuePreparations || ctx.queuedTurns.length);
+        this.sessionRegistry.all().find(ctx => ctx.conversationId === requestedConversationId && (ctx.queuePreparations || ctx.queuedTurns.length));
     } else if ((busyPolicy === 'queue' || busyPolicy === 'steer') && activeProcessing.length > 0) {
       const resolution = this.resolveControlTarget(requestedConversationId, busyPolicy);
       if (!resolution.accepted) {
@@ -2048,7 +2046,7 @@ export class OrchestratorService implements OnModuleInit {
       const storyToUse = useClientStory ? story : backendStory;
       if (useClientStory && entry)
         sAct.replaceStory(ctx.currentActivityId, story);
-      sMsg.finalizeLastAssistant(storyToUse, ctx.currentActivityId);
+      await sMsg.finalizeLastAssistant(storyToUse, ctx.currentActivityId);
       const finalEntry = sAct.getById(ctx.currentActivityId);
       if (finalEntry) {
         this.sessionRegistry.broadcastToConversation(
@@ -2070,7 +2068,7 @@ export class OrchestratorService implements OnModuleInit {
         const backendStory = lastMsg.story ?? [];
         const useClientStory = story.length > backendStory.length;
         if (useClientStory) {
-          sMsg.finalizeLastAssistant(story, lastMsg.activityId);
+          await sMsg.finalizeLastAssistant(story, lastMsg.activityId);
           if (lastMsg.activityId) {
             sAct.replaceStory(lastMsg.activityId, story);
           }

@@ -28,6 +28,11 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       statusCode = exception.getStatus();
       const res = exception.getResponse();
+      if (statusCode === HttpStatus.CONFLICT && typeof res === 'object' && res !== null &&
+          'error' in res && res.error === 'stale_prompt') {
+        reply.status(statusCode).send({ error: 'stale_prompt' });
+        return;
+      }
       if (typeof res === 'object' && res !== null && 'message' in res) {
         const msg = (res as { message?: string | string[] }).message;
         message = Array.isArray(msg) ? msg[0] ?? 'Unknown error' : msg ?? 'Unknown error';

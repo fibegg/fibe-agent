@@ -121,6 +121,7 @@ export class MessageStoreService implements OnModuleDestroy {
   private readonly jsonWriter: SequentialJsonWriter;
   private corruptHistory = false;
   private containsAttribution = false;
+  private retired = false;
 
   constructor(private readonly config: ConfigService) {
     const dir = this.config.getConversationDataDir();
@@ -170,11 +171,12 @@ export class MessageStoreService implements OnModuleDestroy {
     return this.indexById.get(id);
   }
 
-  getCommittedRequestState(requestId: string, storeGeneration: string): CommittedRequestState | undefined {
+  getCommittedRequestState(requestId: string, storeGeneration: string, conversationId?: string): CommittedRequestState | undefined {
     requestId = requestId.toLowerCase();
     if (this.lookupUnavailable()) return undefined;
     const live = this.messages.find(message => message.id === requestId);
-    if (live?.role !== 'user' || live.apiRequest?.storeGeneration !== storeGeneration) return undefined;
+    if (live?.role !== 'user' || live.apiRequest?.storeGeneration !== storeGeneration ||
+        (conversationId && live.apiRequest.conversationId && live.apiRequest.conversationId !== conversationId)) return undefined;
     try {
       const metadata = this.readGenerationMetadata();
       if (metadata?.generation !== storeGeneration) return undefined;
@@ -200,7 +202,8 @@ export class MessageStoreService implements OnModuleDestroy {
       const saved = history.find(message => message.id === requestId);
       const receipt = saved?.apiRequest;
       if (saved?.role !== 'user' || saved.created_at !== live.created_at ||
-          receipt?.storeGeneration !== storeGeneration || receipt.fingerprint !== live.apiRequest.fingerprint) return undefined;
+          receipt?.storeGeneration !== storeGeneration || receipt.fingerprint !== live.apiRequest.fingerprint ||
+          (conversationId && receipt.conversationId && receipt.conversationId !== conversationId)) return undefined;
       const executionState = receipt.state;
       if (activeFile !== publication.file) {
         // A healthy ordinary snapshot can carry a committed receipt forward.
@@ -228,7 +231,7 @@ export class MessageStoreService implements OnModuleDestroy {
 
   /** Only explicit delivery admission creates this metadata; history stays an array. */
   deliveryGeneration(): string {
-    if (this.corruptHistory) throw new Error('Cannot admit delivery with corrupt message history');
+    if (this.retired || this.corruptHistory) throw new Error('Cannot admit delivery with unavailable message history');
     try {
       const existing = this.readGeneration();
       if (existsSync(this.storePath)) return existing ?? this.writeGeneration();
@@ -267,7 +270,7 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   matchesGeneration(expected: string | undefined): boolean {
-    return !!expected && !this.corruptHistory && existsSync(this.storePath) && this.readGeneration() === expected;
+    return !!expected && !this.retired && !this.corruptHistory && existsSync(this.storePath) && this.readGeneration() === expected;
   }
 
   assertGeneration(expected: string | undefined): void {
@@ -296,7 +299,7 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   latchDeliveryLookup(): void {
-    MessageStoreService.unavailablePaths.add(resolve(this.storePath));
+    if (!this.retired) MessageStoreService.unavailablePaths.add(resolve(this.storePath));
   }
 
   private deliveryLookupLatched(): boolean {
@@ -304,7 +307,7 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   private lookupUnavailable(): boolean {
-    if (this.corruptHistory || this.deliveryLookupLatched()) return true;
+    if (this.retired || this.corruptHistory || this.deliveryLookupLatched()) return true;
     const dir = dirname(this.storePath);
     const parent = dirname(dir);
     if (basename(parent) !== 'conversations') return false;
@@ -456,7 +459,7 @@ export class MessageStoreService implements OnModuleDestroy {
           this.rebuildIndex();
         };
       };
-    }, id);
+    }, { cancelId: id, requirePublication: true });
     return true;
   }
 
@@ -480,7 +483,7 @@ export class MessageStoreService implements OnModuleDestroy {
           Object.assign(request, { queuedText, queuedPolicy, queuedFallback, state, queueOrder });
         };
       };
-    });
+    }, { requirePublication: true });
   }
 
   clear(): void {
@@ -543,12 +546,25 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
-  finalizeLastAssistant(story: StoryEntry[], activityId?: string | null): void {
-    if (this.messages.length === 0) return;
-    const last = this.messages[this.messages.length - 1];
-    if (last.role === 'assistant') {
+  async finalizeLastAssistant(story: StoryEntry[], activityId?: string | null): Promise<void> {
+    const last = this.messages.at(-1);
+    if (last?.role !== 'assistant') return;
+    const requestId = last.replyRequestId;
+    const generation = requestId ? this.getById(requestId)?.apiRequest?.storeGeneration : undefined;
+    const apply = () => {
+      const previousStory = last.story;
+      const previousActivityId = last.activityId;
       last.story = story;
       if (activityId) last.activityId = activityId;
+      return () => {
+        last.story = previousStory;
+        last.activityId = previousActivityId;
+      };
+    };
+    if (requestId && generation && this.getCommittedRequestState(requestId, generation)?.replyMessageId === last.id) {
+      await this.checkpoint(generation, () => this.getById(last.id) === last ? apply : undefined);
+    } else {
+      apply();
       this.jsonWriter.schedule();
     }
   }
@@ -558,18 +574,21 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   flushRequestAdmission(generation: string | undefined): Promise<void> {
-    return this.checkpoint(generation);
+    return this.checkpoint(generation, undefined, { requirePublication: !!generation });
   }
 
   async saveRequestOutcome(id: string, outcome: NonNullable<StoredApiRequest['outcome']>): Promise<void> {
     const request = this.indexById.get(id)?.apiRequest;
     if (!request) throw new StoreGenerationChangedError();
     this.assertGeneration(request.storeGeneration);
-    await this.checkpoint(request.storeGeneration, () => () => {
-      const previous = request.outcome;
-      request.outcome = { ...outcome };
-      return () => { request.outcome = previous; };
-    });
+    await this.checkpoint(request.storeGeneration, () => {
+      if (this.getById(id)?.apiRequest !== request) throw new StoreGenerationChangedError();
+      return () => {
+        const previous = request.outcome;
+        request.outcome = { ...outcome };
+        return () => { request.outcome = previous; };
+      };
+    }, { requirePublication: true });
   }
 
   async updateRequestState(
@@ -614,14 +633,19 @@ export class MessageStoreService implements OnModuleDestroy {
           else request.replyPublication = previousPublication;
         };
       };
-    });
+    }, { requirePublication: state === 'running' || !!reply });
     if (state === 'running') {
       this.assertGeneration(request.storeGeneration);
       if (this.indexById.get(id)?.apiRequest !== request) throw new StoreGenerationChangedError();
     }
   }
 
-  private async checkpoint(generation?: string, prepare?: (replyEpoch?: ReplyEpoch) => ReceiptMutation | undefined, cancelId?: string): Promise<void> {
+  private async checkpoint(
+    generation?: string,
+    prepare?: (replyEpoch?: ReplyEpoch) => ReceiptMutation | undefined,
+    options: { cancelId?: string; requirePublication?: boolean } = {},
+  ): Promise<void> {
+    const { cancelId, requirePublication } = options;
     const written = this.jsonWriter.scheduleCheckpoint(() => {
       let rollback: (() => void) | undefined;
       try {
@@ -631,7 +655,7 @@ export class MessageStoreService implements OnModuleDestroy {
         const previous = metadata?.publication;
         if (previous && previous.directory !== directory) this.latchDeliveryLookup();
         const canPublish = !!metadata && metadata.generation === generation && !metadata.unconfirmed && !this.lookupUnavailable();
-        if (cancelId && !canPublish) throw new StoreGenerationChangedError();
+        if (requirePublication && !canPublish) throw new StoreGenerationChangedError();
         // A replacement file loses the prior reply proof. A verified checkpoint can start a fresh epoch.
         const replyEpoch = canPublish
           ? (previous && this.matchesPublication(previous) ? previous.epoch ?? true : randomUUID())
@@ -661,6 +685,7 @@ export class MessageStoreService implements OnModuleDestroy {
         }
       } catch (error) {
         rollback?.();
+        if (error instanceof StoreGenerationChangedError && !rollback) throw error;
         this.latchDeliveryLookup();
         try {
           if (generation && this.readGeneration() === generation) {
@@ -690,7 +715,7 @@ export class MessageStoreService implements OnModuleDestroy {
         for (const { request, index } of receipts) request.queueOrder = index;
         return () => receipts.forEach(({ request }, index) => { request.queueOrder = previous[index]; });
       };
-    });
+    }, { requirePublication: true });
   }
 
   flushCompletedTurn(): Promise<void> {
@@ -710,7 +735,9 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   retire(): void {
+    this.retired = true;
     this.jsonWriter.retire();
+    MessageStoreService.unavailablePaths.delete(resolve(this.storePath));
   }
 
   private rebuildIndex(): void {

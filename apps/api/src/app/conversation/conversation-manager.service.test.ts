@@ -164,6 +164,15 @@ describe('ConversationManagerService', () => {
     }
   });
 
+  test('rejects aliases that would share history on a case-insensitive volume', async () => {
+    const manager = createManager();
+    try {
+      manager.createWithId('Mixed-Case');
+      expect(() => manager.createWithId('mixed-case')).toThrow('differs only by case');
+      expect(manager.get('mixed-case')).toBeUndefined();
+    } finally { await manager.onModuleDestroy(); }
+  });
+
   test('durable registration survives a restart before the index is written', async () => {
     const manager = createManager();
     const { id, requestId, generation } = await createLinkedConversation(manager);

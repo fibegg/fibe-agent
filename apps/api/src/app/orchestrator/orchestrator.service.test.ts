@@ -831,9 +831,15 @@ describe('OrchestratorService', () => {
         const requestId = randomUUID();
         const generation = bundle.messageStore.deliveryGeneration();
         const old = pauseTurn();
+        const replacement = pauseTurn();
+        const oldReturned = deferred<void>();
         spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
-          if (prompt === 'old execution') return old.respond(chunk, 'stale answer');
-          chunk('replacement answer');
+          if (prompt === 'old execution') {
+            await old.respond(chunk, 'stale answer');
+            oldReturned.resolve();
+            return;
+          }
+          return replacement.respond(chunk, 'replacement answer');
         });
         let replacementStore: MessageStoreService;
         let replacementGeneration: string;
@@ -865,16 +871,25 @@ describe('OrchestratorService', () => {
             if (args[0] === requestId && args[1] === 'completed') replacementFinished.resolve();
           });
           expect((await sendIdentified(fixture, requestId, replacementGeneration, 'new execution', 'reject', conversationId)).accepted).toBe(true);
+          await replacement.started;
+          old.finish();
+          await oldReturned.promise;
+          // Give the old finalizer its turn before the replacement can settle.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expectState(replacementStore, requestId, replacementGeneration, 'running');
+          expect(replacementStore.all().some(row => row.body === 'stale answer')).toBe(false);
+          replacement.finish();
           await replacementFinished.promise;
           replacementReply = expectDurableReply(replacementStore, requestId, replacementGeneration,
             'replacement answer', requestId, 'completed', directory);
         } finally {
           old.finish();
+          replacement.finish();
           await waitForBackgroundTasks();
         }
         expect(replacementStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
         const staleReply = replacementStore.all().find((row) => row.role === 'assistant' && row.body === 'stale answer');
-        if (staleReply) expect(toPublicMessage(staleReply)).not.toHaveProperty('requestId');
+        expect(staleReply).toBeUndefined();
         expectDurableReply(replacementStore, requestId, replacementGeneration, replacementReply, requestId, 'completed', directory);
       });
     }
@@ -920,6 +935,43 @@ describe('OrchestratorService', () => {
       expectDurableReply(restarted.messageStore, pending, generation, 'test response');
       expect(restarted.strategyCalls).toHaveLength(1);
     });
+  });
+
+  test('retains the turn marker and defers stream_end until reply settlement commits', async () => {
+    const fixture = await createOrchestrator();
+    const { ctx, messageStore, turnMarkers, waitForBackgroundTasks } = fixture;
+    const checkpointReached = deferred<void>();
+    const resume = deferred<void>();
+    const ended = deferred<void>();
+    const subscription = ctx.outbound$.subscribe(event => {
+      if (event.type === WS_EVENT.STREAM_END) ended.resolve();
+    });
+    const update = messageStore.updateRequestState.bind(messageStore);
+    spyOn(messageStore, 'updateRequestState').mockImplementation(async (...args) => {
+      if (args[1] === 'completed') {
+        checkpointReached.resolve();
+        await resume.promise;
+      }
+      await update(...args);
+    });
+    const generation = messageStore.deliveryGeneration();
+    const id = randomUUID();
+    let streamEnded = false;
+    void ended.promise.then(() => { streamEnded = true; });
+    try {
+      await sendIdentified(fixture, id, generation, 'settlement boundary');
+      await checkpointReached.promise;
+      expect(turnMarkers.has('default')).toBe(true);
+      expect(streamEnded).toBe(false);
+      expectState(messageStore, id, generation, 'running');
+    } finally {
+      resume.resolve();
+      await waitForBackgroundTasks();
+      subscription.unsubscribe();
+    }
+    expect(streamEnded).toBe(true);
+    expect(turnMarkers.has('default')).toBe(false);
+    expect(messageStore.getCommittedRequestState(id, generation)?.replyMessageId).toBeString();
   });
 
   test('turn marker is written at turn start and removed on success', async () => {
