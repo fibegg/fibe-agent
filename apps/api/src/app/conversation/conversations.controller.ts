@@ -32,6 +32,10 @@ import { handleSendMessage } from '../agent/agent-send-message.handler';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
 import { WS_EVENT } from '@shared/ws-constants';
 import { ProviderTrafficStoreService } from '../provider-traffic/provider-traffic-store.service';
+import type { CommittedRequestState } from '../message-store/message-store.service';
+
+const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const STORE_GENERATION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 @Controller('conversations')
 @UseGuards(AgentAuthGuard)
@@ -137,6 +141,26 @@ export class ConversationsController {
   @Get(':id/activities')
   activities(@Param('id') id: string) {
     return this.requireBundle(id).activityStore.all();
+  }
+
+  @Get(':id/requests/:requestId')
+  requestState(
+    @Param('id') id: string,
+    @Param('requestId') requestId: string,
+    @Query('storeGeneration') storeGeneration: unknown,
+  ): CommittedRequestState {
+    if (!REQUEST_ID_PATTERN.test(requestId)) {
+      throw new BadRequestException('Invalid requestId');
+    }
+    if (typeof storeGeneration !== 'string' || !STORE_GENERATION_PATTERN.test(storeGeneration)) {
+      throw new BadRequestException('storeGeneration must be a UUID');
+    }
+    const state = this.convManager.get(id)?.messageStore.getCommittedRequestState(
+      requestId.toLowerCase(),
+      storeGeneration,
+    );
+    if (!state) throw new NotFoundException('Request not found');
+    return state;
   }
 
   @Get(':id/live')
