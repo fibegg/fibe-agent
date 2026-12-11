@@ -38,6 +38,7 @@ describe('RuntimeConfigController', () => {
       simplicate: false,
       lockChatModel: false,
       structuredOutput: false,
+      requestReplyLink: true,
     });
   });
 
@@ -115,7 +116,10 @@ describe('RuntimeConfigController', () => {
       const strategy = registry.resolveStrategy();
       const resolve = spyOn(registry, 'resolveStrategy').mockReturnValue(strategy);
       const execute = spyOn(strategy, 'executePromptStreaming');
-      expect(new RuntimeConfigController(registry).getConfig().structuredOutput).toBe(supported);
+      expect(new RuntimeConfigController(registry).getConfig()).toMatchObject({
+        structuredOutput: supported,
+        requestReplyLink: true,
+      });
       expect(resolve).toHaveBeenCalledTimes(1);
       expect(execute).not.toHaveBeenCalled();
     });

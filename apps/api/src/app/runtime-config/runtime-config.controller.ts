@@ -11,6 +11,7 @@ export interface RuntimeConfig {
   simplicate: boolean;
   lockChatModel: boolean;
   structuredOutput: boolean;
+  requestReplyLink: boolean;
 }
 
 function providerLabel(provider: string | null): string | null {
@@ -61,6 +62,7 @@ export class RuntimeConfigController {
       lockChatModel: truthy(process.env.LOCK_CHAT_MODEL),
       structuredOutput:
         this.strategyRegistry.resolveStrategy().supportsStructuredOutput?.() ?? false,
+      requestReplyLink: true,
     };
   }
 }
