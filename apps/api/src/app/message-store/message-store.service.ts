@@ -57,6 +57,20 @@ export interface CommittedRequestState {
   replyMessageId: string | null;
 }
 
+export type PublicMessage = Omit<StoredMessage, 'replyRequestId' | 'apiRequest'> & {
+  apiRequest?: Omit<StoredApiRequest, 'replyMessageId'>;
+  requestId?: string;
+};
+
+export function toPublicMessage(message: StoredMessage): PublicMessage {
+  const { replyRequestId, ...result } = message;
+  if (result.apiRequest) {
+    const { replyMessageId: _replyMessageId, ...apiRequest } = result.apiRequest;
+    result.apiRequest = apiRequest;
+  }
+  return result.role === 'assistant' && replyRequestId ? { ...result, requestId: replyRequestId } : result;
+}
+
 /** Alias for consumers that import the story-entry type from this module. */
 export type StoredStoryEntry = StoryEntry;
 

@@ -20,6 +20,7 @@ import { ActivityStoreService } from '../activity-store/activity-store.service';
 import {
   MessageStoreService,
   StoreGenerationChangedError,
+  toPublicMessage,
   type StoredStoryEntry,
   type StoredMessage,
   type StoredApiRequest,
@@ -1292,7 +1293,7 @@ export class OrchestratorService implements OnModuleInit {
     this.sessionRegistry.broadcastToConversation(
       ctx.conversationId,
       WS_EVENT.MESSAGE,
-      userMessage as unknown as Record<string, unknown>,
+      toPublicMessage(userMessage),
     );
     this.conversationManager.touch(ctx.conversationId);
     return {
