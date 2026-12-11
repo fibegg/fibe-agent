@@ -1,14 +1,18 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ConfigService } from '../config/config.service';
 import {
   MessageStoreService,
@@ -42,6 +46,8 @@ export const INBOX_CONVERSATION_ID = 'inbox';
 export const INBOX_CONVERSATION_TITLE = 'INBOX';
 export const EXTERNAL_CONVERSATION_ID_PATTERN =
   /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const REGISTRATION_FILE = '.conversation.json';
+const RETIRED_PREFIX = '.retired-conversation-';
 
 export interface ConversationBundle {
   meta: ConversationMeta;
@@ -77,6 +83,7 @@ class ConversationScopedConfig {
 export class ConversationManagerService implements OnModuleDestroy {
   private readonly logger = new Logger(ConversationManagerService.name);
   private readonly bundles = new Map<string, ConversationBundle>();
+  private readonly retiring = new Set<string>();
   private readonly conversationsDir: string;
   private readonly indexPath: string;
   private readonly tombstonesPath: string;
@@ -98,13 +105,14 @@ export class ConversationManagerService implements OnModuleDestroy {
       undefined,
       300, // debounce: rapid touch() calls (one per message) coalesce
     );
-    this.loadIndex();
-    this.ensureDefaultConversation();
     if (this.retryTombstonedCleanup() > 0) this.scheduleTombstoneRetry();
+    this.loadIndex();
+    this.loadRegistrations();
+    this.ensureDefaultConversation();
   }
 
   onModuleDestroy(): Promise<void> {
-    this.indexWriter.destroy();
+    clearTimeout(this.cleanupRetryTimer);
     return this.indexWriter.flush();
   }
 
@@ -117,6 +125,10 @@ export class ConversationManagerService implements OnModuleDestroy {
 
   get(id: string): ConversationBundle | undefined {
     return this.bundles.get(id);
+  }
+
+  isRetiring(id: string): boolean {
+    return this.retiring.has(id);
   }
 
   /** The default ID retains the legacy single-conversation directory. */
@@ -238,26 +250,73 @@ export class ConversationManagerService implements OnModuleDestroy {
     }
   }
 
-  delete(id: string, beforeCleanup?: () => void): boolean {
+  async delete(id: string, beforeCleanup?: () => void): Promise<boolean> {
     if (this.isProtected(id)) return false;
-    const bundle = this.bundles.get(id);
-    if (!bundle) return false;
-    try {
-      bundle.messageStore.invalidateDeliveryGeneration();
-    } catch (error) {
-      this.logger.warn(`Failed to invalidate deliveries for ${id}: ${error}`);
-      return false;
-    }
-    beforeCleanup?.();
-    this.bundles.delete(id);
-    this.flushIndex();
-    const dir = this.convDir(id);
-    if (!this.removeConversationDir(id, dir)) {
-      bundle.messageStore.latchDeliveryLookup();
-      this.markTombstoned(id, dir);
-    }
+    const retired = await this.retireBundle(id, beforeCleanup);
+    if (!retired) return false;
+    if (!this.removeConversationDir(id, retired)) this.scheduleTombstoneRetry();
     this.logger.log(`Conversation deleted: ${id}`);
     return true;
+  }
+
+  async eraseDefault(beforeCleanup: () => void): Promise<boolean> {
+    const id = DEFAULT_CONVERSATION_ID;
+    const retired = await this.retireBundle(id, beforeCleanup);
+    if (!retired) return false;
+    this.ensureDefaultConversation();
+    // Include previous failed attempts for this protected conversation.
+    return this.cleanupRetired(dirname(this.convDir(id)), this.retiredPrefix(id)) === 0;
+  }
+
+  private async retireBundle(id: string, beforeCleanup?: () => void): Promise<string | undefined> {
+    const bundle = this.bundles.get(id);
+    if (!bundle || this.retiring.has(id)) return undefined;
+    this.retiring.add(id);
+    const dir = this.convDir(id);
+    const parent = dirname(dir);
+    const retired = join(parent, `${this.retiredPrefix(id)}${randomUUID()}`);
+    let moved = false;
+    try {
+      await Promise.all([bundle.messageStore.flush(), bundle.activityStore.flush()]);
+      bundle.messageStore.invalidateDeliveryGeneration();
+      renameSync(dir, retired);
+      moved = true;
+      this.syncDir(parent);
+      bundle.messageStore.retire();
+      bundle.activityStore.retire();
+      beforeCleanup?.();
+      this.bundles.delete(id);
+      this.flushIndex();
+      return retired;
+    } catch (error) {
+      if (moved) {
+        try {
+          renameSync(retired, dir);
+          this.syncDir(parent);
+        } catch {
+          // A failed rollback must never leave a live bundle writing into a replacement directory.
+          if (!existsSync(dir)) {
+            bundle.messageStore.retire();
+            bundle.activityStore.retire();
+            this.bundles.delete(id);
+            this.scheduleTombstoneRetry();
+          }
+        }
+      }
+      this.logger.warn(`Failed to retire conversation ${id}: ${error}`);
+      return undefined;
+    } finally {
+      this.retiring.delete(id);
+    }
+  }
+
+  private retiredPrefix(id: string): string {
+    return `${RETIRED_PREFIX}${Buffer.from(id).toString('base64url')}.`;
+  }
+
+  private syncDir(dir: string): void {
+    const fd = openSync(dir, 'r');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
   }
 
   private convDir(id: string): string {
@@ -337,7 +396,14 @@ export class ConversationManagerService implements OnModuleDestroy {
   private createBundle(
     id: string,
     meta?: ConversationMeta,
+    restoring = false,
   ): ConversationBundle {
+    if (this.retiring.has(id) || this.readTombstones().some(entry => entry.id.toLowerCase() === id.toLowerCase())) {
+      throw new Error('Conversation directory is pending removal');
+    }
+    if ([...this.bundles.keys()].some(existing => existing !== id && existing.toLowerCase() === id.toLowerCase())) {
+      throw new Error('Conversation ID differs only by case from an existing conversation');
+    }
     const dir = this.convDir(id);
     mkdirSync(dir, { recursive: true });
 
@@ -357,6 +423,24 @@ export class ConversationManagerService implements OnModuleDestroy {
     };
     this.applySystemFlags(resolvedMeta);
 
+    if (!restoring && !this.isProtected(id)) {
+      // Registration precedes admission. The index remains a debounced cache of conversation metadata.
+      const path = join(dir, REGISTRATION_FILE);
+      const temporary = `${path}.${randomUUID()}.tmp`;
+      try {
+        const fd = openSync(temporary, 'wx', 0o600);
+        try {
+          writeFileSync(fd, JSON.stringify(resolvedMeta), 'utf8');
+          fsyncSync(fd);
+        } finally { closeSync(fd); }
+        renameSync(temporary, path);
+        this.syncDir(dir);
+        this.syncDir(this.conversationsDir);
+      } finally {
+        if (existsSync(temporary)) rmSync(temporary, { force: true });
+      }
+    }
+
     const bundle: ConversationBundle = {
       meta: resolvedMeta,
       messageStore,
@@ -373,14 +457,31 @@ export class ConversationManagerService implements OnModuleDestroy {
       const raw = readFileSync(this.indexPath, 'utf8');
       const metas: ConversationMeta[] = JSON.parse(raw);
       for (const meta of metas) {
-        if (!this.bundles.has(meta.id)) {
-          this.applySystemFlags(meta);
-          this.createBundle(meta.id, meta);
-        }
+        if (EXTERNAL_CONVERSATION_ID_PATTERN.test(meta.id) && existsSync(this.convDir(meta.id))) this.restoreBundle(meta);
       }
     } catch {
       this.logger.warn('Failed to parse conversations index, starting fresh');
     }
+  }
+
+  private loadRegistrations(): void {
+    for (const entry of readdirSync(this.conversationsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !EXTERNAL_CONVERSATION_ID_PATTERN.test(entry.name) || this.bundles.has(entry.name)) continue;
+      try {
+        const path = join(this.convDir(entry.name), REGISTRATION_FILE);
+        if (!existsSync(path)) continue;
+        const meta: ConversationMeta = JSON.parse(readFileSync(path, 'utf8'));
+        if (meta.id === entry.name) this.restoreBundle(meta);
+      } catch {
+        this.logger.warn(`Failed to read registration for ${entry.name}`);
+      }
+    }
+  }
+
+  private restoreBundle(meta: ConversationMeta): void {
+    if (this.bundles.has(meta.id)) return;
+    try { this.createBundle(meta.id, meta, true); }
+    catch { this.logger.warn(`Skipping unavailable conversation ${meta.id}`); }
   }
 
   private ensureDefaultConversation(): void {
@@ -476,25 +577,20 @@ export class ConversationManagerService implements OnModuleDestroy {
     }
   }
 
-  private markTombstoned(id: string, dir: string): void {
-    const tombstones = this.readTombstones();
-    const existing = tombstones.find((entry) => entry.id === id);
-    if (existing) {
-      existing.dir = dir;
-      existing.tombstonedAt = new Date().toISOString();
-    } else {
-      tombstones.push({ id, dir, tombstonedAt: new Date().toISOString() });
-    }
-    this.writeTombstones(tombstones);
-    this.scheduleTombstoneRetry();
+  private retryTombstonedCleanup(): number {
+    const remaining = this.readTombstones().filter(entry =>
+      EXTERNAL_CONVERSATION_ID_PATTERN.test(entry.id) && !this.isProtected(entry.id) &&
+      entry.dir === this.convDir(entry.id) && !this.bundles.has(entry.id) &&
+      !this.removeConversationDir(entry.id, entry.dir));
+    this.writeTombstones(remaining);
+    return remaining.length + this.cleanupRetired(this.conversationsDir, RETIRED_PREFIX);
   }
 
-  private retryTombstonedCleanup(): number {
-    const remaining = this.readTombstones().filter(
-      (entry) => !this.removeConversationDir(entry.id, entry.dir),
-    );
-    this.writeTombstones(remaining);
-    return remaining.length;
+  private cleanupRetired(parent: string, prefix: string): number {
+    return readdirSync(parent, { withFileTypes: true }).filter(entry =>
+      entry.isDirectory() && entry.name.startsWith(prefix) &&
+      /^[0-9a-f-]{36}$/.test(entry.name.slice(entry.name.lastIndexOf('.') + 1)) &&
+      !this.removeConversationDir(basename(entry.name), join(parent, entry.name))).length;
   }
 
   private scheduleTombstoneRetry(): void {

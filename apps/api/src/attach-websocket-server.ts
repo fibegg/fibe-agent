@@ -133,10 +133,11 @@ function attachChatWs(
       ws.send(JSON.stringify({ type: 'conversation_id', conversationId }));
     }
 
-    const sub = ctx.outbound$.subscribe((ev) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: ev.type, ...ev.data }));
-      }
+    const sub = ctx.outbound$.subscribe({
+      next: (ev) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: ev.type, ...ev.data }));
+      },
+      complete: () => { if (ws.readyState === WebSocket.OPEN) ws.close(4004, 'Conversation closed'); },
     });
 
     orchestrator.handleClientConnected(ctx);
@@ -147,6 +148,7 @@ function attachChatWs(
     }, 60_000);
 
     ws.on('message', (raw: RawData) => {
+      if (ctx.destroyed) return;
       messageCount++;
       if (messageCount > MESSAGE_LIMIT) {
         logWs({ event: 'rate_limited', count: messageCount });
@@ -155,7 +157,7 @@ function attachChatWs(
       try {
         const msg = JSON.parse(raw.toString()) as ClientMessage;
         logWs({ event: 'action', action: msg.action });
-        void orchestrator.handleClientMessage(ctx, msg);
+        void orchestrator.handleClientMessage(ctx, msg).catch(() => undefined);
       } catch {
         // Ignore malformed client messages.
       }

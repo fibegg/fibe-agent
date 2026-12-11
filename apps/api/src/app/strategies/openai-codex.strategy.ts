@@ -804,7 +804,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
 
   readonly supportsSteerContent = true;
 
-  override async steerAgent(message: string): Promise<SteerAgentResult> {
+  override async steerAgent(message: string, queueFallback = true): Promise<SteerAgentResult> {
     const trimmed = message.trim();
     if (!trimmed) return 'queued';
     const threadId = this.activeAppServerThreadId;
@@ -821,11 +821,11 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
         this.logger.warn(
           `Codex app-server steer failed; queueing for next turn: ${err}`,
         );
-        this.pendingSteerMessages.push(trimmed);
+        if (queueFallback) this.pendingSteerMessages.push(trimmed);
         return 'queued';
       }
     }
-    this.pendingSteerMessages.push(trimmed);
+    if (queueFallback) this.pendingSteerMessages.push(trimmed);
     return 'queued';
   }
 

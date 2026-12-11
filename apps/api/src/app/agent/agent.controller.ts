@@ -78,13 +78,13 @@ export class AgentController {
   }
 
   @Delete('queue/:turnId')
-  removeQueuedTurn(
+  async removeQueuedTurn(
     @Param('turnId') turnId: string,
     @Body() body: { conversationId?: string; conversation_id?: string },
-  ): { accepted: true; removed: boolean; conversationId?: string; queueCount?: number; messageId?: string } {
+  ): Promise<{ accepted: true; removed: boolean; conversationId?: string; queueCount?: number; messageId?: string }> {
     return {
       accepted: true,
-      ...this.orchestrator.removeQueuedTurnFromApi(body.conversationId ?? body.conversation_id, turnId),
+      ...(await this.orchestrator.removeQueuedTurnFromApi(body.conversationId ?? body.conversation_id, turnId)),
     };
   }
 
@@ -103,12 +103,12 @@ export class AgentController {
   }
 
   @Post('queue/reorder')
-  reorderQueuedTurns(
+  async reorderQueuedTurns(
     @Body() body: { conversationId?: string; conversation_id?: string; turnIds?: string[]; turn_ids?: string[] },
-  ): { accepted: true; reordered: boolean; conversationId?: string; queueCount?: number } {
+  ): Promise<{ accepted: true; reordered: boolean; conversationId?: string; queueCount?: number }> {
     return {
       accepted: true,
-      ...this.orchestrator.reorderQueuedTurnsFromApi(body.conversationId ?? body.conversation_id, body.turnIds ?? body.turn_ids ?? []),
+      ...(await this.orchestrator.reorderQueuedTurnsFromApi(body.conversationId ?? body.conversation_id, body.turnIds ?? body.turn_ids ?? [])),
     };
   }
 }

@@ -1109,11 +1109,11 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     this.currentStreamProcess?.kill();
   }
 
-  override steerAgent(message: string): SteerAgentResult {
+  override steerAgent(message: string, queueFallback = true): SteerAgentResult {
     const trimmed = message.trim();
     if (!trimmed) return 'queued';
     // OpenCode cannot steer a turn in flight; queue this for the next prompt.
-    this.pendingSteerMessages.push(trimmed);
+    if (queueFallback) this.pendingSteerMessages.push(trimmed);
     return 'queued';
   }
 

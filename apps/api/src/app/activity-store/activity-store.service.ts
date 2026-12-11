@@ -127,6 +127,10 @@ export class ActivityStoreService implements OnModuleDestroy {
     this.jsonWriter.destroy();
   }
 
+  retire(): void {
+    this.jsonWriter.retire();
+  }
+
   private ensureDataDir(): void {
     const dataDir = this.config.getConversationDataDir();
     if (!existsSync(dataDir)) {

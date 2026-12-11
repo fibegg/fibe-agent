@@ -1,28 +1,27 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { rmSync } from 'node:fs';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '../config/config.service';
-import { MessageStoreService, toPublicMessage } from '../message-store/message-store.service';
-import { ActivityStoreService } from '../activity-store/activity-store.service';
+import { toPublicMessage } from '../message-store/message-store.service';
+import { ConversationManagerService, DEFAULT_CONVERSATION_ID } from '../conversation/conversation-manager.service';
+import { SessionRegistryService } from '../orchestrator/session-registry.service';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 
 @Injectable()
 export class DataPrivacyService {
-  private readonly logger = new Logger(DataPrivacyService.name);
-
   constructor(
     private readonly config: ConfigService,
-    private readonly messageStore: MessageStoreService,
-    private readonly activityStore: ActivityStoreService,
+    private readonly conversations: ConversationManagerService,
+    private readonly sessions: SessionRegistryService,
     private readonly modelStore: ModelStoreService,
     private readonly effortStore: EffortStoreService,
   ) {}
 
   exportData(): Record<string, unknown> {
-    const messages = this.messageStore.all();
+    const { messageStore, activityStore } = this.conversations.getOrCreate(DEFAULT_CONVERSATION_ID);
+    const messages = messageStore.all();
     return {
-      messages: this.messageStore.hasAttributionMetadata() ? messages.map(toPublicMessage) : messages,
-      activities: this.activityStore.all(),
+      messages: messageStore.hasAttributionMetadata() ? messages.map(toPublicMessage) : messages,
+      activities: activityStore.all(),
       model: this.modelStore.get(),
       effort: this.effortStore.get(),
       exported_at: new Date().toISOString(),
@@ -30,18 +29,10 @@ export class DataPrivacyService {
     };
   }
 
-  deleteData(): void {
-    const dataDir = this.config.getConversationDataDir();
-
-    // 1. Clear in-memory stores so they don't rewrite to disk
-    this.messageStore.clear();
-    this.activityStore.clear();
-
-    try {
-      rmSync(dataDir, { recursive: true, force: true });
-      this.logger.log(`Deleted user data directory: ${dataDir}`);
-    } catch (err) {
-      this.logger.error(`Failed to delete data directory: ${dataDir}`, err);
-    }
+  async deleteData(): Promise<void> {
+    const erased = await this.conversations.eraseDefault(() => {
+      this.sessions.destroyConversation(DEFAULT_CONVERSATION_ID);
+    });
+    if (!erased) throw new InternalServerErrorException('Failed to delete conversation data');
   }
 }

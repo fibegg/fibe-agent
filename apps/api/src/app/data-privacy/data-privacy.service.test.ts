@@ -1,8 +1,11 @@
 import { describe, test, expect, beforeEach, vi } from 'bun:test';
 import { DataPrivacyService } from './data-privacy.service';
 import { ConfigService } from '../config/config.service';
-import { MessageStoreService, type StoredMessage } from '../message-store/message-store.service';
-import { ActivityStoreService } from '../activity-store/activity-store.service';
+import { type StoredMessage } from '../message-store/message-store.service';
+import { ConversationManagerService } from '../conversation/conversation-manager.service';
+import { SessionRegistryService } from '../orchestrator/session-registry.service';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 import * as fs from 'node:fs';
@@ -54,8 +57,8 @@ describe('DataPrivacyService', () => {
 
     service = new DataPrivacyService(
       mockConfig as ConfigService,
-      mockMessageStore as MessageStoreService,
-      mockActivityStore as ActivityStoreService,
+      { getOrCreate: () => ({ messageStore: mockMessageStore, activityStore: mockActivityStore }) } as unknown as ConversationManagerService,
+      {} as SessionRegistryService,
       mockModelStore as ModelStoreService,
       mockEffortStore as EffortStoreService,
     );
@@ -81,32 +84,35 @@ describe('DataPrivacyService', () => {
     expect(service.exportData().messages).toBe(plainHistory);
   });
 
-  test('deleteData clears stores and removes directory', () => {
-    const rmSyncSpy = vi
-      .spyOn(fs, 'rmSync')
-      .mockImplementation(() => undefined);
-
-    service.deleteData();
-    // @ts-expect-error mock
-    expect(mockMessageStore.clear).toHaveBeenCalled();
-    // @ts-expect-error mock
-    expect(mockActivityStore.clear).toHaveBeenCalled();
-    expect(rmSyncSpy).toHaveBeenCalledWith('/mock/data/dir', {
-      recursive: true,
-      force: true,
+  test('erasure retires the canonical default bundle and propagates cleanup failure', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'privacy-bundle-'));
+    const config = {
+      getDataDir: () => dir, getConversationDataDir: () => join(dir, 'default'),
+      getEncryptionKey: () => undefined, getConversationId: () => 'default',
+    } as ConfigService;
+    const manager = new ConversationManagerService(config);
+    const destroyConversation = vi.fn();
+    const privacy = new DataPrivacyService(config, manager, { destroyConversation } as unknown as SessionRegistryService,
+      mockModelStore as ModelStoreService, mockEffortStore as EffortStoreService);
+    const store = manager.getOrCreate('default').messageStore;
+    const generation = store.deliveryGeneration();
+    store.add('assistant', 'live reply', undefined, undefined, undefined, undefined, undefined, undefined, requestId);
+    expect(privacy.exportData().messages).toEqual([expect.objectContaining({ requestId })]);
+    const remove = fs.rmSync;
+    const fault = vi.spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+      if (String(path).includes('.retired-conversation-')) throw new Error('injected removal failure');
+      return remove(path, options);
     });
-
-    rmSyncSpy.mockRestore();
-  });
-
-  test('deleteData catches filesystem errors gracefully', () => {
-    const rmSyncSpy = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => {
-      throw new Error('Test error');
-    });
-    expect(() => service.deleteData()).not.toThrow();
-    // @ts-expect-error mock
-    expect(mockMessageStore.clear).toHaveBeenCalled();
-
-    rmSyncSpy.mockRestore();
+    try {
+      await expect(privacy.deleteData()).rejects.toThrow('Failed to delete conversation data');
+      expect(destroyConversation).toHaveBeenCalledWith('default');
+      expect(privacy.exportData().messages).toEqual([]);
+      expect(manager.getOrCreate('default').messageStore.deliveryGeneration()).not.toBe(generation);
+      expect(JSON.parse(fs.readFileSync(join(dir, 'default', 'messages.json'), 'utf8'))).toEqual([]);
+    } finally {
+      fault.mockRestore();
+      await manager.onModuleDestroy();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

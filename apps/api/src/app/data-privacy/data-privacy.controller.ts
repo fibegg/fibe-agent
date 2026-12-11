@@ -14,8 +14,8 @@ export class DataPrivacyController {
   }
 
   @Delete()
-  deleteData() {
-    this.dataPrivacyService.deleteData();
+  async deleteData() {
+    await this.dataPrivacyService.deleteData();
     return { success: true, message: 'Data deleted successfully' };
   }
 }

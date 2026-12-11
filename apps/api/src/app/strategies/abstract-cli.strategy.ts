@@ -109,8 +109,8 @@ export abstract class AbstractCLIStrategy implements AgentStrategy {
     this.currentStreamProcess?.kill();
   }
 
-  steerAgent(message: string): SteerAgentResult | Promise<SteerAgentResult> {
-    this.pendingSteerMessages.push(message);
+  steerAgent(message: string, queueFallback = true): SteerAgentResult | Promise<SteerAgentResult> {
+    if (queueFallback) this.pendingSteerMessages.push(message);
     this.interruptAgent();
     return 'queued';
   }

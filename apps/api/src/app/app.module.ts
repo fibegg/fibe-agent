@@ -16,8 +16,6 @@ import { DataPrivacyService } from './data-privacy/data-privacy.service';
 
 import { AuthController } from './auth/auth.controller';
 import { ActivityController } from './activity/activity.controller';
-import { ActivityStoreService } from './activity-store/activity-store.service';
-import { MessageStoreService } from './message-store/message-store.service';
 import { MessagesController } from './messages/messages.controller';
 import { ModelStoreService } from './model-store/model-store.service';
 import { EffortStoreService } from './effort-store/effort-store.service';
@@ -90,8 +88,6 @@ import { ConversationsController } from './conversation/conversations.controller
     DataPrivacyService,
     ConfigService,
     AgentAuthGuard,
-    ActivityStoreService,
-    MessageStoreService,
     ModelStoreService,
     EffortStoreService,
     StrategyRegistryService,

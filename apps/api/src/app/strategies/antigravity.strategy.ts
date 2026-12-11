@@ -641,10 +641,10 @@ export class AntigravityStrategy extends AbstractCLIStrategy {
     return this.paths.readSessionMarker();
   }
 
-  override steerAgent(message: string): SteerAgentResult {
+  override steerAgent(message: string, queueFallback = true): SteerAgentResult {
     const trimmed = message.trim();
     if (!trimmed) return 'queued';
-    this.pendingSteerMessages.push(trimmed);
+    if (queueFallback) this.pendingSteerMessages.push(trimmed);
     return 'queued';
   }
 

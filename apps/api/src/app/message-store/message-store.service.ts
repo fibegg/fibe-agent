@@ -42,6 +42,9 @@ export interface StoredApiRequest {
   busyPolicy: 'reject' | 'queue' | 'steer';
   images?: string[];
   queueOrder?: number;
+  queuedText?: string;
+  queuedPolicy?: 'queue' | 'steer';
+  queuedFallback?: true;
   outcome?: {
     accepted: boolean; messageId?: string; conversationId?: string; resolvedPolicy?: string;
     resolution?: 'started' | 'steered' | 'queued'; fallbackReason?: string;
@@ -56,7 +59,7 @@ export interface StoredApiRequest {
 /** Older verified receipts used true before the proof tracked continuity across checkpoints. */
 type ReplyEpoch = true | string;
 type Publication = { file: string; directory: string; epoch?: string; receiptStates?: string[] };
-type GenerationMetadata = { generation: string; publication?: Publication; unconfirmed?: true };
+type GenerationMetadata = { generation: string; publication?: Publication; unconfirmed?: true; cancelled?: string[] };
 type ReceiptMutation = () => () => void;
 
 export interface CommittedRequestState {
@@ -244,6 +247,25 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
+  /** A guard surviving a restart cannot prove which receipt snapshot committed. */
+  reconcileInterruptedPublication(): void {
+    if (this.deliveryLookupLatched() || this.corruptHistory) return;
+    try {
+      if (this.readGenerationMetadata()?.unconfirmed) this.writeGeneration();
+    } catch (error) {
+      this.latchDeliveryLookup();
+      throw error;
+    }
+  }
+
+  canAcceptDelivery(generation: string): boolean {
+    return this.matchesGeneration(generation) && !this.lookupUnavailable() && !this.readGenerationMetadata()?.unconfirmed;
+  }
+
+  wasRequestCancelled(id: string): boolean {
+    return this.readGenerationMetadata()?.cancelled?.includes(id) ?? false;
+  }
+
   matchesGeneration(expected: string | undefined): boolean {
     return !!expected && !this.corruptHistory && existsSync(this.storePath) && this.readGeneration() === expected;
   }
@@ -418,6 +440,49 @@ export class MessageStoreService implements OnModuleDestroy {
     return true;
   }
 
+  async cancelQueuedRequest(id: string): Promise<boolean> {
+    const message = this.getById(id);
+    const request = message?.apiRequest;
+    if (!request || request.state !== 'pending') return false;
+    await this.checkpoint(request.storeGeneration, () => {
+      this.assertRequestGeneration(id);
+      if (this.getById(id) !== message || request.state !== 'pending') throw new StoreGenerationChangedError();
+      return () => {
+        const previous = this.messages;
+        this.messages = previous.filter(row => row !== message);
+        this.rebuildIndex();
+        return () => {
+          this.messages = previous;
+          this.rebuildIndex();
+        };
+      };
+    }, id);
+    return true;
+  }
+
+  async saveQueuedRequest(id: string, text: string, policy: 'queue' | 'steer', fallback = false, order?: number): Promise<void> {
+    const message = this.getById(id);
+    const request = message?.apiRequest;
+    if (!message || !request) throw new StoreGenerationChangedError();
+    await this.checkpoint(request.storeGeneration, () => {
+      this.assertRequestGeneration(id);
+      if (this.getById(id) !== message || (request.state !== 'pending' && !(fallback && request.state === 'running'))) {
+        throw new StoreGenerationChangedError();
+      }
+      return () => {
+        const { queuedText, queuedPolicy, queuedFallback, state, queueOrder } = request;
+        const body = message.body;
+        message.body = text;
+        if (order !== undefined) request.queueOrder = order;
+        Object.assign(request, { queuedText: text, queuedPolicy: policy, queuedFallback: fallback ? true : undefined, state: 'pending' });
+        return () => {
+          message.body = body;
+          Object.assign(request, { queuedText, queuedPolicy, queuedFallback, state, queueOrder });
+        };
+      };
+    });
+  }
+
   clear(): void {
     this.invalidateDeliveryGeneration();
     this.corruptHistory = false;
@@ -436,11 +501,9 @@ export class MessageStoreService implements OnModuleDestroy {
     this.corruptHistory = false;
     if (this.messages.length > 0) {
       try {
-        writeFileSync(
-          this.previousMessagesPath,
-          JSON.stringify(this.messages, null, 2),
-          'utf8',
-        );
+        const history = JSON.stringify(this.messages, null, 2);
+        const key = this.config.getEncryptionKey();
+        this.writeDurably(this.previousMessagesPath, key ? encryptData(history, key) : history);
       } catch (err) {
         if (this.messages.some(message => message.replyRequestId)) this.latchDeliveryLookup();
         console.error('Failed to archive messages to previous:', err);
@@ -450,6 +513,18 @@ export class MessageStoreService implements OnModuleDestroy {
     this.indexById.clear();
     this.containsAttribution = false;
     this.jsonWriter.schedule();
+  }
+
+  async mergeHydratedHistory(messages: StoredMessage[]): Promise<void> {
+    if (!Array.isArray(messages)) return;
+    const localIds = new Set(this.messages.map(message => message.id));
+    // Admission evidence is local to this store and generation.
+    const missing = messages.filter(message => !localIds.has(message.id) && !message.apiRequest && !message.replyRequestId);
+    if (!missing.length) return;
+    this.messages = [...missing, ...this.messages];
+    this.rebuildIndex();
+    this.jsonWriter.schedule();
+    await this.flush(true);
   }
 
   hydrate(messages: StoredMessage[]): void {
@@ -546,7 +621,7 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
-  private async checkpoint(generation?: string, prepare?: (replyEpoch?: ReplyEpoch) => ReceiptMutation | undefined): Promise<void> {
+  private async checkpoint(generation?: string, prepare?: (replyEpoch?: ReplyEpoch) => ReceiptMutation | undefined, cancelId?: string): Promise<void> {
     const written = this.jsonWriter.scheduleCheckpoint(() => {
       let rollback: (() => void) | undefined;
       try {
@@ -556,6 +631,7 @@ export class MessageStoreService implements OnModuleDestroy {
         const previous = metadata?.publication;
         if (previous && previous.directory !== directory) this.latchDeliveryLookup();
         const canPublish = !!metadata && metadata.generation === generation && !metadata.unconfirmed && !this.lookupUnavailable();
+        if (cancelId && !canPublish) throw new StoreGenerationChangedError();
         // A replacement file loses the prior reply proof. A verified checkpoint can start a fresh epoch.
         const replyEpoch = canPublish
           ? (previous && this.matchesPublication(previous) ? previous.epoch ?? true : randomUUID())
@@ -563,7 +639,8 @@ export class MessageStoreService implements OnModuleDestroy {
         const apply = prepare?.(replyEpoch);
         if (canPublish && this.deliveryLookupLatched()) throw new Error('Cannot confirm the active history scope');
         // This is synchronous inside the writer queue. A reader before it starts sees the previous file and proof.
-        if (canPublish) this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true }));
+        const cancelled = metadata?.cancelled;
+        if (canPublish) this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true, cancelled }));
         rollback = apply?.();
         const json = JSON.stringify(this.messages, null, 2);
         const key = this.config.getEncryptionKey();
@@ -580,7 +657,7 @@ export class MessageStoreService implements OnModuleDestroy {
               ? [receiptStateDigest(message, receipt)] : [];
           });
           const publication = { file, directory, epoch, receiptStates };
-          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication }), false, false);
+          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication, cancelled: cancelId ? [...(cancelled ?? []), cancelId] : cancelled }), false, false);
         }
       } catch (error) {
         rollback?.();
@@ -596,6 +673,30 @@ export class MessageStoreService implements OnModuleDestroy {
     await Promise.all([this.flush(true, written), written]);
   }
 
+  async saveQueueOrder(ids: string[]): Promise<void> {
+    const receipts = ids.flatMap((id, index) => {
+      const request = this.getById(id)?.apiRequest;
+      return request ? [{ id, request, index }] : [];
+    });
+    const generation = receipts[0]?.request.storeGeneration;
+    if (!generation) return;
+    await this.checkpoint(generation, () => {
+      this.assertGeneration(generation);
+      if (receipts.some(({ id, request }) => this.getById(id)?.apiRequest !== request || request.state !== 'pending')) {
+        throw new StoreGenerationChangedError();
+      }
+      return () => {
+        const previous = receipts.map(({ request }) => request.queueOrder);
+        for (const { request, index } of receipts) request.queueOrder = index;
+        return () => receipts.forEach(({ request }, index) => { request.queueOrder = previous[index]; });
+      };
+    });
+  }
+
+  flushCompletedTurn(): Promise<void> {
+    return this.checkpoint();
+  }
+
   updateRequestQueueOrder(id: string, queueOrder: number): void {
     const request = this.indexById.get(id)?.apiRequest;
     if (!request) return;
@@ -606,6 +707,10 @@ export class MessageStoreService implements OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     await this.jsonWriter.flush();
     this.jsonWriter.destroy();
+  }
+
+  retire(): void {
+    this.jsonWriter.retire();
   }
 
   private rebuildIndex(): void {

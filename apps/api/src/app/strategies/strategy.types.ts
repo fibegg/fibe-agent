@@ -96,7 +96,7 @@ export interface AgentCliStrategy {
   interruptAgent?(): void;
   /** Accepts the same file-path/OCR context used by ordinary turns. */
   supportsSteerContent?: boolean;
-  steerAgent?(message: string): void | SteerAgentResult | Promise<void | SteerAgentResult>;
+  steerAgent?(message: string, queueFallback?: boolean): void | SteerAgentResult | Promise<void | SteerAgentResult>;
   hasNativeSessionSupport?(): boolean;
   executePromptStreaming(
     prompt: string,

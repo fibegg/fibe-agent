@@ -67,6 +67,7 @@ import {
 import { SessionRegistryService } from './session-registry.service';
 import {
   ConversationManagerService,
+  DEFAULT_CONVERSATION_ID,
   INBOX_CONVERSATION_ID,
 } from '../conversation/conversation-manager.service';
 
@@ -121,8 +122,11 @@ export class OrchestratorService implements OnModuleInit {
   private readonly logger = new Logger(OrchestratorService.name);
   /** Shared auth state: if provider is authed, all sessions benefit. */
   private sharedIsAuthenticated = false;
-  private readonly acceptedRequestIds = new Set<string>();
-  private readonly steeredRequestIds = new Map<string, Set<string>>();
+  private readonly acceptedRequestIds = new Set<StoredApiRequest>();
+  private readonly steeredRequests = new WeakMap<SessionContext, Set<RequestDelivery>>();
+  private readonly queueOperations = new WeakSet<QueuedAgentTurn>();
+  private readonly activeRuns = new WeakMap<SessionContext, { state?: 'completed' | 'failed' }>();
+  private readonly nextQueuePositions = new WeakMap<MessageStoreService, number>();
   private readonly queuedReplies = new WeakMap<QueuedAgentTurn, QueuedReply>();
   private readonly rejectedReceipts = new Map<string, { fingerprint: string; outcome: ApiSendResult }>();
   private readonly requestAdmissions = new Map<string, { fingerprint: string; result: Promise<ApiSendResult> }>();
@@ -130,8 +134,6 @@ export class OrchestratorService implements OnModuleInit {
   private sharedSystemPromptFromFile: string | null = null;
 
   constructor(
-    private readonly activityStore: ActivityStoreService,
-    private readonly messageStore: MessageStoreService,
     private readonly modelStore: ModelStoreService,
     private readonly effortStore: EffortStoreService,
     private readonly config: ConfigService,
@@ -209,13 +211,14 @@ export class OrchestratorService implements OnModuleInit {
       void this.gemmaMcpTools.refresh();
     }
 
+    const defaultBundle = this.conversationManager.getOrCreate(DEFAULT_CONVERSATION_ID);
     if (this.config.isFibeHydrateEnabled()) {
       try {
         const messagesContent = await this.fibeSync.hydrate('messages');
         if (messagesContent) {
           try {
             const parsed = JSON.parse(messagesContent);
-            this.messageStore.hydrate(parsed);
+            await defaultBundle.messageStore.mergeHydratedHistory(parsed);
           } catch (e) {
             this.logger.warn(`Failed to parse hydrated messages: ${e}`);
           }
@@ -225,7 +228,8 @@ export class OrchestratorService implements OnModuleInit {
         if (activityContent) {
           try {
             const parsed = JSON.parse(activityContent);
-            this.activityStore.hydrate(parsed);
+            defaultBundle.activityStore.hydrate(parsed);
+            await defaultBundle.activityStore.flush();
           } catch (e) {
             this.logger.warn(`Failed to parse hydrated activity: ${e}`);
           }
@@ -233,6 +237,10 @@ export class OrchestratorService implements OnModuleInit {
       } catch (err) {
         this.logger.error(`Error during hydration: ${err}`);
       }
+    }
+    for (const id of new Set([DEFAULT_CONVERSATION_ID, INBOX_CONVERSATION_ID, ...this.conversationManager.list().map(meta => meta.id)])) {
+      try { this.conversationManager.get(id)?.messageStore.reconcileInterruptedPublication(); }
+      catch (error) { this.logger.warn(`Could not reconcile delivery publication for ${id}: ${error}`); }
     }
     const interruptedTurns = await this.conversationManager.recoverInterruptedTurns();
     for (const conversationId of interruptedTurns) {
@@ -245,27 +253,37 @@ export class OrchestratorService implements OnModuleInit {
   /** Re-admit only persisted turns that never crossed the provider-effect boundary. */
   async recoverPendingApiRequests(interrupted = false): Promise<void> {
     const records = this.apiRequestMessages();
-    for (const { store, message } of records) {
-      if ((interrupted && message.apiRequest?.state === 'running') || (message.apiRequest?.state === 'pending' && !store.matchesGeneration(message.apiRequest.storeGeneration))) {
-        await store.updateRequestState(message.id, 'outcome_unknown');
+    const blocked = new Set<string>();
+    for (const { store, message, conversationId } of records) {
+      const request = message.apiRequest;
+      try {
+        if (interrupted && request?.state === 'running' && request.storeGeneration && store.canAcceptDelivery(request.storeGeneration)) {
+          await store.updateRequestState(message.id, 'outcome_unknown');
+        }
+      } catch (error) {
+        blocked.add(conversationId);
+        this.logger.warn(`Could not recover execution receipts in ${conversationId}: ${error}`);
       }
     }
-    for (const { message } of records.sort((a, b) => {
-      const conversation = a.conversationId.localeCompare(b.conversationId);
-      if (conversation) return conversation;
-      const order = (a.message.apiRequest?.queueOrder ?? -1) - (b.message.apiRequest?.queueOrder ?? -1);
-      if (order) return order;
-      return a.message.created_at.localeCompare(b.message.created_at);
-    })) {
+    records.sort((a, b) => a.conversationId.localeCompare(b.conversationId) ||
+      (a.message.apiRequest?.queueOrder ?? -1) - (b.message.apiRequest?.queueOrder ?? -1) ||
+      a.message.created_at.localeCompare(b.message.created_at));
+    for (const { store, message, conversationId } of records) {
       const request = message.apiRequest;
-      if (request?.state !== 'pending') continue;
-      await this.sendMessageFromApi(request.text, request.conversationId, request.images,
-        message.attachmentFilenames, request.busyPolicy, message.id, request.storeGeneration, request.responseFormat);
+      if (request?.state !== 'pending' || !request.storeGeneration || blocked.has(conversationId)) continue;
+      try {
+        if (!store.canAcceptDelivery(request.storeGeneration)) continue;
+        await this.sendMessageFromApi(request.text, conversationId, request.images,
+          message.attachmentFilenames, request.busyPolicy, message.id, request.storeGeneration, request.responseFormat);
+      } catch (error) {
+        blocked.add(conversationId);
+        this.logger.warn(`Could not re-admit pending work in ${conversationId}: ${error}`);
+      }
     }
   }
 
   private apiRequestMessages(): Array<{ store: MessageStoreService; message: StoredMessage; conversationId: string }> {
-    const ids = new Set(['default', ...this.conversationManager.list().map((meta) => meta.id)]);
+    const ids = new Set([DEFAULT_CONVERSATION_ID, INBOX_CONVERSATION_ID, ...this.conversationManager.list().map((meta) => meta.id)]);
     return [...ids].flatMap((conversationId) => {
       const store = this.conversationManager.get(conversationId)?.messageStore;
       return store ? store.all().filter((message) => message.apiRequest).map((message) => ({ store, message, conversationId })) : [];
@@ -298,7 +316,7 @@ export class OrchestratorService implements OnModuleInit {
   }
   /** Backward-compat: default conversation message store (used by REST /messages endpoint). */
   get messages(): MessageStoreService {
-    return this.messageStore;
+    return this.conversationManager.getOrCreate(DEFAULT_CONVERSATION_ID).messageStore;
   }
   ensureStrategySettings(): void {
     /* no-op in multi-session mode */
@@ -344,9 +362,14 @@ export class OrchestratorService implements OnModuleInit {
     };
   }
 
+  private isCurrentStore(ctx: SessionContext, store: MessageStoreService): boolean {
+    return !ctx.destroyed && !this.conversationManager.isRetiring(ctx.conversationId) &&
+      this.conversationManager.get(ctx.conversationId)?.messageStore === store;
+  }
+
   private matchesReplyDelivery(ctx: SessionContext, delivery: RequestDelivery): boolean {
     if (ctx.conversationId !== delivery.conversationId ||
-        this.conversationManager.get(delivery.conversationId)?.messageStore !== delivery.store ||
+        !this.isCurrentStore(ctx, delivery.store) ||
         delivery.store.getById(delivery.id)?.apiRequest !== delivery.metadata ||
         delivery.metadata.storeGeneration !== delivery.generation) return false;
     try {
@@ -357,12 +380,10 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   private async flushStores(ctx?: SessionContext): Promise<void> {
-    const convStores = ctx ? this.stores(ctx) : null;
+    const convStores = ctx ? this.stores(ctx) : this.conversationManager.getOrCreate(DEFAULT_CONVERSATION_ID);
     await Promise.all([
-      convStores ? convStores.messageStore.flush() : this.messageStore.flush(),
-      convStores
-        ? convStores.activityStore.flush()
-        : this.activityStore.flush(),
+      convStores.messageStore.flush(),
+      convStores.activityStore.flush(),
       this.modelStore.flush(),
       this.effortStore.flush(),
     ]);
@@ -402,6 +423,7 @@ export class OrchestratorService implements OnModuleInit {
       }>;
     },
   ): Promise<void> {
+    if (ctx.destroyed || this.conversationManager.isRetiring(ctx.conversationId)) return;
     const handlers: Record<string, () => Promise<void> | void> = {
       [WS_ACTION.CHECK_AUTH_STATUS]: () => this.checkAndSendAuthStatus(ctx),
       [WS_ACTION.INITIATE_AUTH]: () => this.handleInitiateAuth(ctx),
@@ -632,9 +654,10 @@ export class OrchestratorService implements OnModuleInit {
     const scope = this.resolveDeliveryScope(conversationId, false);
     if (!scope.accepted) return scope;
     const scopedStore = this.conversationManager.get(scope.conversationId)?.messageStore;
-    if (!storeGeneration || !scopedStore?.matchesGeneration(storeGeneration)) {
+    if (!storeGeneration || !scopedStore?.canAcceptDelivery(storeGeneration)) {
       return { accepted: false, messageId: requestId, error: 'STORE_GENERATION_CHANGED' };
     }
+    if (scopedStore.wasRequestCancelled(requestId)) return { accepted: false, error: 'REQUEST_OUTCOME_UNKNOWN' };
     conversationId = scope.conversationId;
     const fingerprint = createHash('sha256').update(JSON.stringify([
       text.trim(), conversationId?.trim() || null, images ?? [], attachmentFilenames ?? [], busyPolicy,
@@ -642,7 +665,8 @@ export class OrchestratorService implements OnModuleInit {
     ])).digest('hex');
     const rejected = this.rejectedReceipts.get(requestId);
     if (rejected) return rejected.fingerprint === fingerprint ? { ...rejected.outcome } : { accepted: false, error: 'REQUEST_ID_CONFLICT' };
-    const inFlight = this.requestAdmissions.get(requestId);
+    const admissionKey = `${storeGeneration}:${requestId}`;
+    const inFlight = this.requestAdmissions.get(admissionKey);
     if (inFlight) return inFlight.fingerprint === fingerprint ? inFlight.result : { accepted: false, error: 'REQUEST_ID_CONFLICT' };
     const existing = this.apiRequestMessages().find(({ message }) => message.id === requestId);
     if (existing) {
@@ -654,8 +678,8 @@ export class OrchestratorService implements OnModuleInit {
         accepted: false, messageId: requestId, error: 'REQUEST_OUTCOME_UNKNOWN',
         conversationId: existing.conversationId, executionState: request.state,
       };
-      if (request.outcome && (request.state !== 'pending' || this.acceptedRequestIds.has(requestId))) return { ...request.outcome, executionState: request.state };
-      if (request.state !== 'pending' || this.acceptedRequestIds.has(requestId)) {
+      if (request.outcome && (request.state !== 'pending' || this.acceptedRequestIds.has(request))) return { ...request.outcome, executionState: request.state };
+      if (request.state !== 'pending' || this.acceptedRequestIds.has(request)) {
         return { accepted: true, messageId: requestId, conversationId: existing.conversationId, executionState: request.state };
       }
     }
@@ -667,11 +691,13 @@ export class OrchestratorService implements OnModuleInit {
     const id = requestId;
     const result = (async (): Promise<ApiSendResult> => {
       try {
-        const outcome = await this.sendApiMessage(text, existing?.conversationId ?? conversationId, images, attachmentFilenames, busyPolicy,
+        const outcome = await this.sendApiMessage(metadata.queuedText ?? text, existing?.conversationId ?? conversationId, images, attachmentFilenames,
+          metadata.queuedFallback ? 'queue' : metadata.queuedPolicy ?? busyPolicy,
           { id, metadata, existing: existing?.message, store: scopedStore, generation: storeGeneration, conversationId }, responseFormat);
         if (outcome.accepted) {
-          if (metadata.state === 'pending') this.acceptedRequestIds.add(id);
+          if (metadata.state === 'pending') this.acceptedRequestIds.add(metadata);
           const receipt = metadata.outcome ?? { ...outcome, executionState: metadata.state };
+          if (scopedStore.getById(id)?.apiRequest !== metadata || !scopedStore.canAcceptDelivery(storeGeneration)) throw new StoreGenerationChangedError();
           await scopedStore.saveRequestOutcome(id, receipt);
           return { ...receipt, executionState: metadata.state };
         }
@@ -684,10 +710,10 @@ export class OrchestratorService implements OnModuleInit {
         if (error instanceof StoreGenerationChangedError) return { accepted: false, messageId: id, error: 'STORE_GENERATION_CHANGED' };
         throw error;
       } finally {
-        this.requestAdmissions.delete(id);
+        this.requestAdmissions.delete(admissionKey);
       }
     })();
-    this.requestAdmissions.set(id, { fingerprint, result });
+    this.requestAdmissions.set(admissionKey, { fingerprint, result });
     return result;
   }
 
@@ -701,7 +727,7 @@ export class OrchestratorService implements OnModuleInit {
       target = active[0]?.conversationId ?? INBOX_CONVERSATION_ID;
     }
     const stores = this.conversationManager.get(target);
-    if (!stores) return { accepted: false, error: 'Conversation not found' };
+    if (!stores || this.conversationManager.isRetiring(target)) return { accepted: false, error: 'Conversation not found' };
     return { accepted: true, conversationId: target, ...(createGeneration ? { storeGeneration: stores.messageStore.deliveryGeneration() } : {}) };
   }
 
@@ -795,7 +821,13 @@ export class OrchestratorService implements OnModuleInit {
   ): ReturnType<OrchestratorService['sendMessageFromApi']> | null {
     const activeProcessing = this.processingSessions();
     let processing: SessionContext | undefined;
-    if ((busyPolicy === 'queue' || busyPolicy === 'steer') && activeProcessing.length > 0) {
+    if (requestedConversationId) {
+      if (!this.conversationManager.get(requestedConversationId) || this.conversationManager.isRetiring(requestedConversationId)) {
+        return Promise.resolve({ accepted: false, error: 'Conversation not found' });
+      }
+      processing = this.sessionRegistry.processingForConversation(requestedConversationId) ??
+        this.sessionRegistry.sessionsForConversation(requestedConversationId).find(ctx => ctx.queuePreparations || ctx.queuedTurns.length);
+    } else if ((busyPolicy === 'queue' || busyPolicy === 'steer') && activeProcessing.length > 0) {
       const resolution = this.resolveControlTarget(requestedConversationId, busyPolicy);
       if (!resolution.accepted) {
         return Promise.resolve(this.controlFailureForSendMessage(resolution.result));
@@ -829,6 +861,11 @@ export class OrchestratorService implements OnModuleInit {
     }));
   }
 
+  private interruptSession(ctx: SessionContext): void {
+    if (ctx.cliAbort) ctx.cliAbort.abort();
+    else ctx.strategy.interruptAgent?.();
+  }
+
   interruptFromApi(conversationId?: string): AgentControlResult {
     const resolution = this.resolveControlTarget(
       conversationId?.trim(),
@@ -838,7 +875,7 @@ export class OrchestratorService implements OnModuleInit {
       return { ...resolution.result, interrupted: false };
     }
 
-    resolution.ctx.strategy.interruptAgent?.();
+    this.interruptSession(resolution.ctx);
     return {
       accepted: true,
       action: 'interrupt',
@@ -847,15 +884,15 @@ export class OrchestratorService implements OnModuleInit {
     };
   }
 
-  removeQueuedTurnFromApi(
+  async removeQueuedTurnFromApi(
     conversationId: string | undefined,
     turnId: string,
-  ): {
+  ): Promise<{
     removed: boolean;
     conversationId?: string;
     queueCount?: number;
     messageId?: string;
-  } {
+  }> {
     const normalizedTurnId = turnId.trim();
     if (!normalizedTurnId) return { removed: false };
 
@@ -884,18 +921,29 @@ export class OrchestratorService implements OnModuleInit {
         queueCount: ctx.queuedTurns.length,
       };
 
-    const [removed] = ctx.queuedTurns.splice(index, 1);
-    this.emitQueueUpdate(ctx);
-    if (removed?.messageId) {
-      this.acceptedRequestIds.delete(removed.messageId);
-      this.stores(ctx).messageStore.removeById(removed.messageId);
+    const removed = ctx.queuedTurns[index];
+    const { messageStore } = this.stores(ctx);
+    if (!this.isCurrentStore(ctx, messageStore) || this.queueOperations.has(removed)) {
+      return { removed: false, conversationId: ctx.conversationId, queueCount: ctx.queuedTurns.length };
     }
-    return {
-      removed: true,
-      conversationId: ctx.conversationId,
-      queueCount: ctx.queuedTurns.length,
-      messageId: removed?.messageId,
-    };
+    this.queueOperations.add(removed);
+    try {
+      const request = messageStore.getById(removed.messageId)?.apiRequest;
+      if (request) {
+        if (!await messageStore.cancelQueuedRequest(removed.messageId)) {
+          return { removed: false, conversationId: ctx.conversationId, queueCount: ctx.queuedTurns.length };
+        }
+        this.acceptedRequestIds.delete(request);
+      } else {
+        messageStore.removeById(removed.messageId);
+      }
+      ctx.queuedTurns = ctx.queuedTurns.filter(turn => turn !== removed);
+      this.emitQueueUpdate(ctx);
+      return { removed: true, conversationId: ctx.conversationId, queueCount: ctx.queuedTurns.length, messageId: removed.messageId };
+    } finally {
+      this.queueOperations.delete(removed);
+      this.scheduleQueueDrain(ctx);
+    }
   }
 
   async updateQueuedTurnFromApi(
@@ -929,67 +977,52 @@ export class OrchestratorService implements OnModuleInit {
         queueCount: ctx.queuedTurns.length,
       };
 
-    const nextText = payload.text?.trim();
-    if (nextText) {
+    const { messageStore } = this.stores(ctx);
+    if (!this.isCurrentStore(ctx, messageStore) || this.queueOperations.has(turn)) return { updated: false };
+    this.queueOperations.add(turn);
+    try {
+      const nextText = payload.text?.trim() || turn.displayText || turn.text;
+      const policy = payload.policy ?? turn.policy;
+      const delivery = this.requestDelivery(ctx, turn.messageId, messageStore);
+      if (delivery) await messageStore.saveQueuedRequest(turn.messageId, nextText, policy, !!delivery.metadata.queuedFallback);
+      else if (payload.text?.trim()) messageStore.updateBody(turn.messageId, nextText);
+      if (!this.isCurrentStore(ctx, messageStore)) return { updated: false };
+      const promote = policy === 'steer' && turn.policy !== 'steer';
+      turn.text = nextText;
       turn.displayText = nextText;
-      if (turn.policy === 'queue') turn.text = nextText;
-      this.stores(ctx).messageStore.updateBody(turn.messageId, nextText);
-    }
-    if (payload.policy === 'queue' || payload.policy === 'steer') {
-      const previousPolicy = turn.policy;
-      turn.policy = payload.policy;
-      if (payload.policy === 'queue' && turn.displayText)
-        turn.text = turn.displayText;
-      if (
-        payload.policy === 'steer' &&
-        previousPolicy !== 'steer' &&
-        turn.displayText &&
-        ctx.strategy.steerAgent &&
-        (!(turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename) || ctx.strategy.supportsSteerContent)
-      ) {
-        if (this.stores(ctx).messageStore.getById(turn.messageId)?.apiRequest) {
-          const reply = this.queuedReplies.get(turn);
-          if (reply) reply.promoting = true;
-          await this.stores(ctx).messageStore.updateRequestState(turn.messageId, 'running');
-          this.stores(ctx).messageStore.assertRequestGeneration(turn.messageId);
-        }
+      turn.policy = policy;
+      if (promote && ctx.isProcessing && ctx.strategy.steerAgent && nextText &&
+          (!(turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename) || ctx.strategy.supportsSteerContent)) {
+        const run = this.activeRuns.get(ctx);
         const steerText = (turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename)
-          ? await this.chatPromptContext.buildFullPrompt(turn.displayText, turn.imageUrls, turn.audioFilename, turn.attachmentFilenames, undefined, ctx.conversationId)
-          : turn.displayText;
-        const steerResult = await ctx.strategy.steerAgent(steerText);
-        if (steerResult === 'handled') {
-          if (this.stores(ctx).messageStore.getById(turn.messageId)?.apiRequest) this.trackSteeredRequest(ctx, turn.messageId);
-          ctx.queuedTurns = ctx.queuedTurns.filter((queued) => queued !== turn);
-          this.emitQueueUpdate(ctx);
-          return {
-            updated: true,
-            conversationId: ctx.conversationId,
-            queueCount: ctx.queuedTurns.length,
-            messageId: turn.messageId,
-          };
-        }
-        turn.text = '';
-        if (steerResult === 'queued') {
-          turn.imageUrls = [];
-          turn.audioFilename = null;
-          turn.attachmentFilenames = undefined;
+          ? await this.chatPromptContext.buildFullPrompt(nextText, turn.imageUrls, turn.audioFilename, turn.attachmentFilenames, undefined, ctx.conversationId)
+          : nextText;
+        if (this.isCurrentStore(ctx, messageStore) && ctx.isProcessing && this.activeRuns.get(ctx) === run) {
+          if (delivery) await messageStore.updateRequestState(turn.messageId, 'running');
+          const handled = this.isCurrentStore(ctx, messageStore) && ctx.isProcessing && this.activeRuns.get(ctx) === run &&
+            await ctx.strategy.steerAgent(steerText, false) === 'handled';
+          if (handled) {
+            if (delivery) await this.settleHandledSteer(ctx, delivery, run);
+            ctx.queuedTurns = ctx.queuedTurns.filter(queued => queued !== turn);
+          } else if (delivery && this.isCurrentStore(ctx, messageStore)) {
+            await messageStore.saveQueuedRequest(turn.messageId, nextText, policy, true);
+            const reply = this.queuedReplies.get(turn);
+            if (reply) reply.promoting = true;
+          }
         }
       }
+      this.emitQueueUpdate(ctx);
+      return { updated: true, conversationId: ctx.conversationId, queueCount: ctx.queuedTurns.length, messageId: turn.messageId };
+    } finally {
+      this.queueOperations.delete(turn);
+      this.scheduleQueueDrain(ctx);
     }
-
-    this.emitQueueUpdate(ctx);
-    return {
-      updated: true,
-      conversationId: ctx.conversationId,
-      queueCount: ctx.queuedTurns.length,
-      messageId: turn.messageId,
-    };
   }
 
-  reorderQueuedTurnsFromApi(
+  async reorderQueuedTurnsFromApi(
     conversationId: string | undefined,
     turnIds: string[],
-  ): { reordered: boolean; conversationId?: string; queueCount?: number } {
+  ): Promise<{ reordered: boolean; conversationId?: string; queueCount?: number }> {
     const targetConversationId = conversationId?.trim();
     const ctx = targetConversationId
       ? this.sessionRegistry.processingForConversation(targetConversationId)
@@ -1014,14 +1047,22 @@ export class OrchestratorService implements OnModuleInit {
     const rest = ctx.queuedTurns.filter(
       (turn, index) => !used.has(turn.id || String(index)),
     );
-    ctx.queuedTurns = [...ordered, ...rest];
-    ctx.queuedTurns.forEach((turn, index) => this.stores(ctx).messageStore.updateRequestQueueOrder(turn.messageId, index));
-    this.emitQueueUpdate(ctx);
-    return {
-      reordered: true,
-      conversationId: ctx.conversationId,
-      queueCount: ctx.queuedTurns.length,
-    };
+    const reordered = [...ordered, ...rest];
+    if (reordered.some(turn => this.queueOperations.has(turn))) return { reordered: false };
+    for (const turn of reordered) this.queueOperations.add(turn);
+    try {
+      const { messageStore } = this.stores(ctx);
+      if (!this.isCurrentStore(ctx, messageStore)) return { reordered: false };
+      await messageStore.saveQueueOrder(reordered.map(turn => turn.messageId));
+      if (!this.isCurrentStore(ctx, messageStore)) return { reordered: false };
+      const original = new Set(reordered);
+      ctx.queuedTurns = [...reordered, ...ctx.queuedTurns.filter(turn => !original.has(turn))];
+      this.emitQueueUpdate(ctx);
+      return { reordered: true, conversationId: ctx.conversationId, queueCount: ctx.queuedTurns.length };
+    } finally {
+      for (const turn of reordered) this.queueOperations.delete(turn);
+      this.scheduleQueueDrain(ctx);
+    }
   }
 
   private findQueuedTurn(
@@ -1141,7 +1182,7 @@ export class OrchestratorService implements OnModuleInit {
       return;
     }
 
-    resolution.ctx.strategy.interruptAgent?.();
+    this.interruptSession(resolution.ctx);
     this.emitControlResult(requesterCtx, {
       accepted: true,
       action: 'interrupt',
@@ -1215,9 +1256,17 @@ export class OrchestratorService implements OnModuleInit {
     audioFilename: string | null;
     attachmentFilenames: string[] | undefined;
   }> {
+    const { messageStore: ctxMsgStore } = this.stores(ctx);
+    const check = () => {
+      if (!this.isCurrentStore(ctx, ctxMsgStore) || (admission && admission.store !== ctxMsgStore)) {
+        throw new StoreGenerationChangedError();
+      }
+    };
+    check();
     const imageUrls: string[] = admission?.existing?.imageUrls ?? [];
     if (!admission?.existing && images?.length) {
       for (const dataUrl of images) {
+        check();
         try {
           imageUrls.push(
             await this.uploadsService.saveImage(dataUrl, ctx.conversationId),
@@ -1229,6 +1278,7 @@ export class OrchestratorService implements OnModuleInit {
     }
     let audioFilename: string | null = audioFilenameFromClient ?? null;
     if (!audioFilename && audio) {
+      check();
       try {
         audioFilename = await this.uploadsService.saveAudio(
           audio,
@@ -1238,7 +1288,7 @@ export class OrchestratorService implements OnModuleInit {
         this.logger.warn('Failed to save voice recording, skipping');
       }
     }
-    const { messageStore: ctxMsgStore } = this.stores(ctx);
+    check();
     if (admission) ctxMsgStore.assertGeneration(admission.metadata.storeGeneration);
     const userMessage = admission?.existing ?? ctxMsgStore.add(
       'user',
@@ -1255,6 +1305,7 @@ export class OrchestratorService implements OnModuleInit {
     try {
       if (admission) await ctxMsgStore.flushRequestAdmission(admission.generation);
       else await ctxMsgStore.flush();
+      check();
       if (admission) {
         ctxMsgStore.assertGeneration(admission.metadata.storeGeneration);
         if (ctxMsgStore.getById(userMessage.id) !== userMessage) throw new StoreGenerationChangedError();
@@ -1292,17 +1343,40 @@ export class OrchestratorService implements OnModuleInit {
     requestMessageId?: string,
     responseFormat?: ResponseFormat,
     owner?: RequestDelivery,
+    replyEligible = !owner?.metadata.queuedFallback,
   ): Promise<void> {
-    const requestStore = requestMessageId ? this.stores(ctx).messageStore : undefined;
+    const bundle = this.conversationManager.get(ctx.conversationId);
+    if (!bundle || !this.isCurrentStore(ctx, bundle.messageStore)) {
+      ctx.isProcessing = false;
+      ctx.activeResponseFormat = undefined;
+      return;
+    }
+    const { messageStore: requestStore, activityStore } = bundle;
+    const primary = owner ?? (requestMessageId ? this.requestDelivery(ctx, requestMessageId, requestStore) : undefined);
+    const isCurrent = () => this.isCurrentStore(ctx, requestStore) &&
+      (!primary || (primary.store === requestStore && requestStore.getById(primary.id)?.apiRequest === primary.metadata &&
+        primary.metadata.storeGeneration === primary.generation && requestStore.matchesGeneration(primary.generation)));
+    const run: { state?: 'completed' | 'failed' } = {};
+    this.activeRuns.set(ctx, run);
+    let streamEnd: Record<string, unknown> | undefined;
+    const finishDeps = () => {
+      const deps = this.finishStreamDeps(ctx, replyEligible ? primary : undefined);
+      return { ...deps, send: (type: string, data?: Record<string, unknown>) => {
+        if (type === WS_EVENT.STREAM_END) streamEnd = data ?? {};
+        else if (isCurrent()) deps.send(type, data);
+      } };
+    };
     // Failure here leaves a recoverable pending turn and prevents every provider effect.
     if (requestMessageId && requestStore) {
       try {
+        if (!primary || !isCurrent() || !requestStore.canAcceptDelivery(primary.generation)) throw new StoreGenerationChangedError();
         await requestStore.updateRequestState(requestMessageId, 'running');
-        this.acceptedRequestIds.delete(requestMessageId);
+        this.acceptedRequestIds.delete(primary.metadata);
       } catch (error) {
         ctx.isProcessing = false;
         ctx.activeResponseFormat = undefined;
-        this.acceptedRequestIds.delete(requestMessageId);
+        if (primary) this.acceptedRequestIds.delete(primary.metadata);
+        this.activeRuns.delete(ctx);
         throw error;
       }
     }
@@ -1334,8 +1408,9 @@ export class OrchestratorService implements OnModuleInit {
     };
     ctx.lastError = null;
     ctx.activeResponseFormat = responseFormat;
-    this.conversationManager.markTurnStarted(ctx.conversationId, requestMessageId);
     try {
+      if (!isCurrent()) return;
+      this.conversationManager.markTurnStarted(ctx.conversationId, requestMessageId);
       const validate = compileResponseFormat(responseFormat);
       assertStructuredOutputSupport(ctx.strategy, responseFormat);
       let structuredOutput: unknown;
@@ -1349,7 +1424,7 @@ export class OrchestratorService implements OnModuleInit {
       const injectPromptHistory = !ctx.strategy.hasNativeSessionSupport?.();
       const historyMessages = injectPromptHistory
         ? (() => {
-            const allMessages = this.stores(ctx).messageStore.all();
+            const allMessages = requestStore.all();
             return allMessages.length > 1
               ? allMessages
                   .slice(0, -1)
@@ -1370,6 +1445,7 @@ export class OrchestratorService implements OnModuleInit {
         if (mcpTools.length) {
           if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
           const gemmaResult = await this.gemmaRouter.analyze(text, mcpTools);
+          if (!isCurrent()) return;
           this.logger.log(
             `[GemmaRouter] result: ${JSON.stringify(gemmaResult)}`,
           );
@@ -1382,7 +1458,8 @@ export class OrchestratorService implements OnModuleInit {
                 action.command,
                 syntheticStepId,
                 syntheticStep,
-                owner,
+                finishDeps(),
+                isCurrent,
               );
               return; // Short-circuit Big LLM
             } else if (action.type === 'DELEGATE_TO_AGENT') {
@@ -1425,10 +1502,10 @@ export class OrchestratorService implements OnModuleInit {
         historyMessages,
         ctx.conversationId,
       );
+      if (!isCurrent()) return;
       const model = this.effectiveModel();
       const effort = this.effectiveEffort();
-      const previousAssistantMessages = this.stores(ctx)
-        .messageStore.all()
+      const previousAssistantMessages = requestStore.all()
         .filter((message) => message.role === 'assistant')
         .map((message) => message.body);
       const streamStartedAt = new Date().toISOString();
@@ -1450,7 +1527,7 @@ export class OrchestratorService implements OnModuleInit {
         timestamp: streamStartedAt,
         details: model ? `Model: ${model}` : undefined,
       };
-      const { activityStore: rAct } = this.stores(ctx);
+      const rAct = activityStore;
       const currentActivity = rAct.createWithEntry(streamStartEntry);
       ctx.currentActivityId = currentActivity.id;
       ctx.reasoningTextAccumulated = '';
@@ -1471,12 +1548,9 @@ export class OrchestratorService implements OnModuleInit {
         },
       );
       ctx.lastStreamUsage = undefined;
-      const bcastConv = (type: string, data?: Record<string, unknown>) =>
-        this.sessionRegistry.broadcastToConversation(
-          ctx.conversationId,
-          type,
-          data ?? {},
-        );
+      const bcastConv = (type: string, data?: Record<string, unknown>) => {
+        if (isCurrent()) this.sessionRegistry.broadcastToConversation(ctx.conversationId, type, data ?? {});
+      };
       const streamDeps = {
         send: bcastConv,
         activityStore: rAct,
@@ -1503,7 +1577,7 @@ export class OrchestratorService implements OnModuleInit {
         this.setAgentMode(mode);
       });
       const emitVisibleChunk = (chunk: string) => {
-        if (!chunk) return;
+        if (!chunk || !isCurrent()) return;
         accumulated += chunk;
         ctx.streamTextAccumulated += chunk;
         this.sessionRegistry.broadcastToConversation(
@@ -1517,7 +1591,7 @@ export class OrchestratorService implements OnModuleInit {
         fullPrompt,
         model,
         (chunk) => {
-          if (responseFormat) return;
+          if (responseFormat || !isCurrent()) return;
           rawReply += chunk;
           emitVisibleChunk(modeTriggerStream.push(chunk));
         },
@@ -1525,6 +1599,7 @@ export class OrchestratorService implements OnModuleInit {
         systemPrompt || undefined,
         { effort, previousAssistantMessages, ...(responseFormat ? { responseFormat } : {}) },
       );
+      if (!isCurrent()) return;
       ctx.pendingSteerRestart = false;
       if (validate) {
         validateStructuredOutput(validate, structuredOutput);
@@ -1537,7 +1612,7 @@ export class OrchestratorService implements OnModuleInit {
         finalizePlainText();
       }
       replyMessage = finishAgentStream(
-        this.finishStreamDeps(ctx, owner),
+        finishDeps(),
         accumulated,
         syntheticStepId,
         syntheticStep,
@@ -1546,13 +1621,15 @@ export class OrchestratorService implements OnModuleInit {
       );
     } catch (err) {
       requestState = 'failed';
+      if (!isCurrent()) return;
       const raw = err instanceof Error ? err.message : String(err);
       this.providerUsage?.recordQuotaFailure(raw, usageGeneration);
       if (raw === INTERRUPTED_MESSAGE) {
+        if (ctx.cliAbort?.signal.aborted) accumulated = ctx.streamTextAccumulated;
         finalizePlainText();
         if (accumulated.trim()) {
           replyMessage = finishAgentStream(
-            this.finishStreamDeps(ctx, owner),
+            finishDeps(),
             accumulated,
             syntheticStepId,
             syntheticStep,
@@ -1621,23 +1698,38 @@ export class OrchestratorService implements OnModuleInit {
         });
       }
     } finally {
-      this.conversationManager.clearTurnMarker(ctx.conversationId);
-      const settledRequests = new Set(this.steeredRequestIds.get(ctx.sessionId));
-      this.steeredRequestIds.delete(ctx.sessionId);
-      if (requestMessageId) settledRequests.add(requestMessageId);
-      for (const id of settledRequests) {
-        try {
-          const store = this.stores(ctx).messageStore;
-          const link = replyMessage && id === requestMessageId && owner?.store === store
-            ? { request: owner.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, owner) }
-            : undefined;
-          await store.updateRequestState(id, requestState, link);
-        } catch {
-          ctx.lastError = 'Caller request execution receipt could not be persisted';
-          this.logger.warn(ctx.lastError);
-        }
+      run.state = requestState;
+      this.activeRuns.delete(ctx);
+      const settledRequests = this.steeredRequests.get(ctx) ?? new Set<RequestDelivery>();
+      this.steeredRequests.delete(ctx);
+      if (primary) settledRequests.add(primary);
+      if (!isCurrent()) {
+        ctx.isProcessing = false;
+        ctx.activeResponseFormat = undefined;
+        return;
       }
-      await this.flushStores(ctx);
+      try {
+        for (const delivery of settledRequests) {
+          if (!isCurrent()) break;
+          if (!this.matchesReplyDelivery(ctx, delivery)) throw new StoreGenerationChangedError();
+          const link = replyMessage && delivery === primary && replyEligible
+            ? { request: delivery.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, delivery) }
+            : undefined;
+          await delivery.store.updateRequestState(delivery.id, requestState, link);
+        }
+        if (replyMessage && !settledRequests.size) await requestStore.flushCompletedTurn();
+        await requestStore.flush(true);
+        if (isCurrent()) {
+          this.conversationManager.clearTurnMarker(ctx.conversationId);
+          if (streamEnd) this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_END, streamEnd);
+        }
+      } catch (error) {
+        ctx.lastError = 'Caller request execution receipt could not be persisted';
+        this.logger.warn(`${ctx.lastError}: ${error}`);
+        if (isCurrent()) sendRunError({ message: ctx.lastError });
+      }
+      ctx.cliAbort = undefined;
+      if (isCurrent()) await this.flushStores(ctx);
       ctx.isProcessing = false;
       if (ctx.streamTextAccumulated.trim()) {
         ctx.lastStreamText = ctx.streamTextAccumulated;
@@ -1794,87 +1886,70 @@ export class OrchestratorService implements OnModuleInit {
       };
 
     const policy = this.normalizeBusyPolicy(payload.busyPolicy);
-    if (!processingCtx.isProcessing) {
-      if (requesterCtx !== processingCtx)
-        requesterCtx.conversationId = processingCtx.conversationId;
-      await this.handleChatMessage(
-        processingCtx,
-        text,
-        payload.images,
-        payload.audio,
-        payload.audioFilename,
-        payload.attachmentFilenames,
-        payload.responseFormat,
-      );
+    if (!processingCtx.isProcessing && !processingCtx.queuePreparations && !processingCtx.queuedTurns.length && !payload.admission) {
+      if (requesterCtx !== processingCtx) requesterCtx.conversationId = processingCtx.conversationId;
+      await this.handleChatMessage(processingCtx, text, payload.images, payload.audio, payload.audioFilename,
+        payload.attachmentFilenames, payload.responseFormat);
       return { accepted: true, resolvedPolicy: 'started', resolution: 'started' };
     }
+    if (policy === 'reject') return { accepted: false, error: ERROR_CODE.AGENT_BUSY };
 
-    if (policy === 'reject') {
-      return { accepted: false, error: ERROR_CODE.AGENT_BUSY };
-    }
-
-    if (payload.admission) {
-      payload.admission.metadata.queueOrder = processingCtx.queuedTurns.length;
-      this.stores(processingCtx).messageStore.updateRequestQueueOrder(payload.admission.id, processingCtx.queuedTurns.length);
-    }
-    const saved = await this.addUserMessageAndEmit(
-      processingCtx,
-      text,
-      payload.images,
-      payload.audio,
-      payload.audioFilename,
-      payload.attachmentFilenames,
-      payload.admission,
-    );
-
-    let resolvedPolicy: Exclude<BusyPolicy, 'reject'> = 'queue';
-    let queuedText = saved.text;
-    const hasContent = !!(saved.imageUrls.length || saved.attachmentFilenames?.length || saved.audioFilename);
-    const unsupportedContent = hasContent && !processingCtx.strategy.supportsSteerContent;
-    const structuredTurn = !!(payload.responseFormat || processingCtx.activeResponseFormat);
-    if (policy === 'steer' && !structuredTurn && processingCtx.strategy.steerAgent && !unsupportedContent) {
-      if (payload.admission) await this.stores(processingCtx).messageStore.updateRequestState(saved.messageId, 'running');
-      if (payload.admission) this.stores(processingCtx).messageStore.assertRequestGeneration(saved.messageId);
-      processingCtx.pendingSteerRestart = true;
-      const steerText = hasContent
-        ? await this.chatPromptContext.buildFullPrompt(saved.text, saved.imageUrls, saved.audioFilename, saved.attachmentFilenames, undefined, processingCtx.conversationId)
-        : saved.text;
-      const steerResult = await processingCtx.strategy.steerAgent(steerText);
-      if (steerResult === 'handled') {
-        if (payload.admission) this.trackSteeredRequest(processingCtx, saved.messageId);
-        processingCtx.pendingSteerRestart = false;
-        return {
-          accepted: true,
-          messageId: saved.messageId,
-          resolvedPolicy: 'steer',
-          resolution: 'steered',
-        };
+    processingCtx.queuePreparations++;
+    try {
+      const run = this.activeRuns.get(processingCtx);
+      const { messageStore } = this.stores(processingCtx);
+      const saved = await this.addUserMessageAndEmit(processingCtx, text, payload.images, payload.audio,
+        payload.audioFilename, payload.attachmentFilenames, payload.admission);
+      const hasContent = !!(saved.imageUrls.length || saved.attachmentFilenames?.length || saved.audioFilename);
+      const unsupportedContent = hasContent && !processingCtx.strategy.supportsSteerContent;
+      const structuredTurn = !!(payload.responseFormat || processingCtx.activeResponseFormat);
+      const canSteer = () => this.isCurrentStore(processingCtx, messageStore) && processingCtx.isProcessing && this.activeRuns.get(processingCtx) === run;
+      let attemptedSteer = false;
+      if (policy === 'steer' && !structuredTurn && !unsupportedContent && canSteer() && processingCtx.strategy.steerAgent) {
+        const steerText = hasContent
+          ? await this.chatPromptContext.buildFullPrompt(saved.text, saved.imageUrls, saved.audioFilename, saved.attachmentFilenames, undefined, processingCtx.conversationId)
+          : saved.text;
+        if (canSteer()) {
+          if (payload.admission) await messageStore.updateRequestState(saved.messageId, 'running');
+          attemptedSteer = true;
+          if (canSteer()) {
+            processingCtx.pendingSteerRestart = true;
+            const result = await processingCtx.strategy.steerAgent(steerText, false);
+            if (result === 'handled') {
+              if (payload.admission) await this.settleHandledSteer(processingCtx, payload.admission, run);
+              processingCtx.pendingSteerRestart = false;
+              return { accepted: true, messageId: saved.messageId, resolvedPolicy: 'steer', resolution: 'steered' };
+            }
+          }
+        }
       }
-      queuedText = '';
-      if (steerResult === 'queued') {
-        saved.imageUrls = [];
-        saved.audioFilename = null;
-        saved.attachmentFilenames = undefined;
+      if (!this.isCurrentStore(processingCtx, messageStore)) throw new StoreGenerationChangedError();
+      const resolvedPolicy = attemptedSteer ? 'steer' : 'queue';
+      if (payload.admission) {
+        const order = this.nextQueuePositions.get(messageStore) ?? Math.max(-1,
+          ...messageStore.all().map(row => row.apiRequest?.queueOrder ?? -1));
+        this.nextQueuePositions.set(messageStore, order + 1);
+        await messageStore.saveQueuedRequest(saved.messageId, saved.text, resolvedPolicy,
+          attemptedSteer || !!payload.admission.metadata.queuedFallback, order + 1);
       }
-      resolvedPolicy = 'steer';
+      if (!this.isCurrentStore(processingCtx, messageStore)) throw new StoreGenerationChangedError();
+      const turn: QueuedAgentTurn = {
+        id: randomUUID(), messageId: saved.messageId, responseFormat: payload.responseFormat,
+        text: saved.text, displayText: saved.text, imageUrls: saved.imageUrls, audioFilename: saved.audioFilename,
+        attachmentFilenames: saved.attachmentFilenames, policy: resolvedPolicy, createdAt: new Date().toISOString(),
+      };
+      if (payload.admission) this.queuedReplies.set(turn, { owner: payload.admission, promoting: !!payload.admission.metadata.queuedFallback });
+      processingCtx.queuedTurns.push(turn);
+      this.emitQueueUpdate(processingCtx);
+      return { accepted: true, messageId: saved.messageId, resolvedPolicy, resolution: 'queued', ...(policy === 'steer' ? {
+        fallbackReason: structuredTurn ? 'structured_output_requires_new_turn' : unsupportedContent ? 'steer_unsupported_content' :
+          processingCtx.strategy.steerAgent ? 'steer_queued' : 'steer_unsupported',
+      } : {}) };
+    } finally {
+      processingCtx.queuePreparations--;
+      this.scheduleQueueDrain(processingCtx);
+      this.sessionRegistry.destroyIfDetachedAndIdle(processingCtx.sessionId);
     }
-
-    const turn: QueuedAgentTurn = {
-      id: randomUUID(),
-      messageId: saved.messageId,
-      responseFormat: payload.responseFormat,
-      text: queuedText,
-      displayText: saved.text,
-      imageUrls: saved.imageUrls,
-      audioFilename: saved.audioFilename,
-      attachmentFilenames: saved.attachmentFilenames,
-      policy: resolvedPolicy,
-      createdAt: new Date().toISOString(),
-    };
-    if (resolvedPolicy === 'queue' && payload.admission) this.queuedReplies.set(turn, { owner: payload.admission });
-    processingCtx.queuedTurns.push(turn);
-    this.emitQueueUpdate(processingCtx);
-    return { accepted: true, messageId: saved.messageId, resolvedPolicy, resolution: 'queued', ...(policy === 'steer' ? { fallbackReason: structuredTurn ? 'structured_output_requires_new_turn' : unsupportedContent ? 'steer_unsupported_content' : processingCtx.strategy.steerAgent ? 'steer_queued' : 'steer_unsupported' } : {}) };
   }
 
   private emitQueueUpdate(ctx: SessionContext): void {
@@ -1882,36 +1957,46 @@ export class OrchestratorService implements OnModuleInit {
     this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.QUEUE_UPDATED, { queue: live.queue, queuedTurns: live.queuedTurns });
   }
 
+  private scheduleQueueDrain(ctx: SessionContext): void {
+    if (ctx.isProcessing || ctx.destroyed || !ctx.queuedTurns.length) return;
+    void this.drainQueuedTurns(ctx).catch(error => this.logger.warn('Queued turn failed to drain', error));
+  }
+
   private async drainQueuedTurns(ctx: SessionContext): Promise<void> {
-    while (!ctx.isProcessing && ctx.queuedTurns.length > 0) {
-      const next = ctx.queuedTurns.shift() as QueuedAgentTurn;
+    while (!ctx.isProcessing && !ctx.destroyed && !this.conversationManager.isRetiring(ctx.conversationId) && ctx.queuedTurns.length > 0) {
+      const next = ctx.queuedTurns[0];
+      if (this.queueOperations.has(next)) return;
+      ctx.queuedTurns.shift();
       ctx.isProcessing = true;
       ctx.activeResponseFormat = next.responseFormat;
       this.emitQueueUpdate(ctx);
-      this.sessionRegistry.broadcast(WS_EVENT.SESSIONS_UPDATED, {
-        count: this.sessionRegistry.size,
-        anyProcessing: true,
-      });
+      this.sessionRegistry.broadcast(WS_EVENT.SESSIONS_UPDATED, { count: this.sessionRegistry.size, anyProcessing: true });
       const request = this.stores(ctx).messageStore.getById(next.messageId)?.apiRequest;
       const reply = request ? this.queuedReplies.get(next) : undefined;
       if (reply) this.queuedReplies.delete(next);
-      await this.runAgentResponse(
-        ctx,
-        next.text,
-        next.imageUrls,
-        next.audioFilename,
-        next.attachmentFilenames,
-        request ? next.messageId : undefined,
-        next.responseFormat,
-        reply?.promoting ? undefined : reply?.owner,
-      );
+      try {
+        await this.runAgentResponse(ctx, next.text, next.imageUrls, next.audioFilename, next.attachmentFilenames,
+          request ? next.messageId : undefined, next.responseFormat, reply?.owner, !reply?.promoting);
+      } catch (error) {
+        this.logger.warn(`Could not dispatch queued turn ${next.id}: ${error}`);
+      }
     }
   }
 
-  private trackSteeredRequest(ctx: SessionContext, messageId: string): void {
-    const ids = this.steeredRequestIds.get(ctx.sessionId) ?? new Set<string>();
-    ids.add(messageId);
-    this.steeredRequestIds.set(ctx.sessionId, ids);
+  private requestDelivery(ctx: SessionContext, id: string, store: MessageStoreService): RequestDelivery | undefined {
+    const metadata = store.getById(id)?.apiRequest;
+    return metadata?.storeGeneration ? { id, metadata, store, generation: metadata.storeGeneration, conversationId: ctx.conversationId } : undefined;
+  }
+
+  private async settleHandledSteer(ctx: SessionContext, delivery: RequestDelivery, run: { state?: 'completed' | 'failed' } | undefined): Promise<void> {
+    if (!this.matchesReplyDelivery(ctx, delivery)) return;
+    if (!run?.state && this.activeRuns.get(ctx) === run && ctx.isProcessing) {
+      const receipts = this.steeredRequests.get(ctx) ?? new Set<RequestDelivery>();
+      receipts.add(delivery);
+      this.steeredRequests.set(ctx, receipts);
+    } else {
+      await delivery.store.updateRequestState(delivery.id, run?.state ?? 'outcome_unknown');
+    }
   }
 
   private normalizeBusyPolicy(policy: BusyPolicy | undefined): BusyPolicy {
@@ -2098,8 +2183,9 @@ export class OrchestratorService implements OnModuleInit {
     command: string,
     syntheticStepId: string,
     syntheticStep: ThinkingStep,
-    owner?: RequestDelivery,
-  ): Promise<StoredMessage> {
+    deps: FinishAgentStreamDeps,
+    isCurrent: () => boolean,
+  ): Promise<StoredMessage | undefined> {
     this.logger.log(`[GemmaRouter] executing CLI directly: ${command}`);
     const model = 'CLI Router';
     const streamStartedAt = new Date().toISOString();
@@ -2113,12 +2199,14 @@ export class OrchestratorService implements OnModuleInit {
       timestamp: streamStartedAt,
       details: `Model: ${model}`,
     };
-    const { activityStore: cliAct } = this.stores(ctx);
+    const cliAct = deps.activityStore;
     const currentActivity = cliAct.createWithEntry(streamStartEntry);
     ctx.currentActivityId = currentActivity.id;
     ctx.send(WS_EVENT.ACTIVITY_APPENDED, { entry: currentActivity });
 
     const execAsync = promisify(exec);
+    const abort = new AbortController();
+    ctx.cliAbort = abort;
     let cliOut = `> ${command}\n\n`;
     ctx.streamTextAccumulated = cliOut;
     this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_CHUNK, { text: cliOut });
@@ -2129,20 +2217,25 @@ export class OrchestratorService implements OnModuleInit {
       );
       const { stdout, stderr } = await execAsync(command, {
         env: { ...process.env, PATH: envPath },
+        signal: abort.signal,
       });
+      if (!isCurrent()) return undefined;
+      if (abort.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
       const output =
         stdout || stderr || 'Command executed successfully with no output.';
       cliOut += output;
       ctx.streamTextAccumulated = cliOut;
       this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_CHUNK, { text: output });
     } catch (e) {
+      if (!isCurrent()) return undefined;
+      if (abort.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
       const errText = e instanceof Error ? e.message : String(e);
       cliOut += `Error: ${errText}`;
       ctx.streamTextAccumulated = cliOut;
       this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_CHUNK, { text: `Error: ${errText}` });
     }
     return finishAgentStream(
-      this.finishStreamDeps(ctx, owner),
+      deps,
       cliOut,
       syntheticStepId,
       syntheticStep,

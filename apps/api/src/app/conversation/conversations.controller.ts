@@ -102,7 +102,7 @@ export class ConversationsController {
   }
 
   @Delete(':id')
-  delete(@Param('id') id: string): { ok: boolean } {
+  async delete(@Param('id') id: string): Promise<{ ok: boolean }> {
     if (id === DEFAULT_CONVERSATION_ID || id === INBOX_CONVERSATION_ID) {
       return { ok: false };
     }
@@ -110,7 +110,7 @@ export class ConversationsController {
       throw new NotFoundException('Conversation not found');
     }
     return {
-      ok: this.convManager.delete(id, () => {
+      ok: await this.convManager.delete(id, () => {
         this.sessionRegistry.broadcast(WS_EVENT.CONVERSATION_DELETED, { id });
         this.sessionRegistry.destroyConversation(id);
       }),
@@ -219,20 +219,20 @@ export class ConversationsController {
   }
 
   @Delete(':id/queue/:turnId')
-  removeQueuedTurn(
+  async removeQueuedTurn(
     @Param('id') id: string,
     @Param('turnId') turnId: string,
-  ): {
+  ): Promise<{
     accepted: true;
     removed: boolean;
     conversationId?: string;
     queueCount?: number;
     messageId?: string;
-  } {
+  }> {
     this.requireBundle(id);
     return {
       accepted: true,
-      ...this.orchestrator.removeQueuedTurnFromApi(id, turnId),
+      ...(await this.orchestrator.removeQueuedTurnFromApi(id, turnId)),
     };
   }
 
@@ -256,22 +256,22 @@ export class ConversationsController {
   }
 
   @Post(':id/queue/reorder')
-  reorderQueuedTurns(
+  async reorderQueuedTurns(
     @Param('id') id: string,
     @Body() body: { turnIds?: string[]; turn_ids?: string[] },
-  ): {
+  ): Promise<{
     accepted: true;
     reordered: boolean;
     conversationId?: string;
     queueCount?: number;
-  } {
+  }> {
     this.requireBundle(id);
     return {
       accepted: true,
-      ...this.orchestrator.reorderQueuedTurnsFromApi(
+      ...(await this.orchestrator.reorderQueuedTurnsFromApi(
         id,
         body.turnIds ?? body.turn_ids ?? [],
-      ),
+      )),
     };
   }
 

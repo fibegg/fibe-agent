@@ -1018,11 +1018,11 @@ export class GeminiStrategy extends AbstractCLIStrategy {
     return this.readStoredSession() !== null;
   }
 
-  override steerAgent(message: string): SteerAgentResult {
+  override steerAgent(message: string, queueFallback = true): SteerAgentResult {
     const trimmed = message.trim();
     if (!trimmed) return 'queued';
     // Gemini has no in-flight steering boundary; queue this for the next prompt.
-    this.pendingSteerMessages.push(trimmed);
+    if (queueFallback) this.pendingSteerMessages.push(trimmed);
     return 'queued';
   }
 }

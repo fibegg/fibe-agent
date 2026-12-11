@@ -834,9 +834,9 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
     this.interruptRecord(record);
   }
 
-  override steerAgent(message: string): SteerAgentResult {
+  override steerAgent(message: string, queueFallback = true): SteerAgentResult {
     const trimmed = message.trim();
-    if (trimmed) this.pendingSteerMessages.push(trimmed);
+    if (queueFallback && trimmed) this.pendingSteerMessages.push(trimmed);
     this.interruptRecord(this.activeRecord);
     return 'queued';
   }

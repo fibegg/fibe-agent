@@ -33,7 +33,7 @@ function startRuntime(dir: string) {
     }),
   } as never, conversations);
   const orchestrator = new OrchestratorService(
-    activityStore, messageStore, model, effort, config, sessions,
+    model, effort, config, sessions,
     {} as never,
     { syncMessages: () => undefined, syncActivity: () => undefined } as never,
     { injectModeHint: (text: string) => text, buildFullPrompt: async (text: string) => text } as never,

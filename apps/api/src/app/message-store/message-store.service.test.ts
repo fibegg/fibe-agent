@@ -1,3 +1,4 @@
+import { decryptData } from '../crypto/crypto.util';
 import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -5,7 +6,6 @@ import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { MessageStoreService, toPublicMessage, type StoredApiRequest, type StoredMessage } from './message-store.service';
-import { DataPrivacyService } from '../data-privacy/data-privacy.service';
 
 describe('MessageStoreService', () => {
   let dataDir: string;
@@ -410,22 +410,34 @@ describe('MessageStoreService', () => {
     expect(makeService().deliveryGeneration()).not.toBe(next);
   });
 
-  test('actual privacy export keeps the array contract and actual delete invalidates the shared delivery scope', () => {
-    const service = makeService();
-    const legacyWriter = makeService();
-    const generation = service.deliveryGeneration();
-    service.add('user', 'manual history');
-    const privacy = new DataPrivacyService(
-      { getConversationDataDir: () => dataDir, getConversationId: () => 'default' } as never,
-      legacyWriter,
-      { all: () => [], clear: () => undefined } as never,
-      { get: () => 'model' } as never,
-      { get: () => 'effort' } as never,
-    );
-    expect(Array.isArray(privacy.exportData().messages)).toBe(true);
-    privacy.deleteData();
-    expect(service.matchesGeneration(generation)).toBe(false);
-    expect(makeService().deliveryGeneration()).not.toBe(generation);
+  test('reset creates an encrypted archive when active history is encrypted', async () => {
+    const key = 'archive-fixture-key';
+    const service = new MessageStoreService({ getConversationDataDir: () => dataDir, getEncryptionKey: () => key } as never);
+    services.push(service);
+    const message = service.add('user', 'local archive fixture');
+    await service.flush(true);
+    service.reset();
+    const archive = readFileSync(join(dataDir, 'messages.previous.json'), 'utf8');
+    expect(archive).not.toContain(message.body);
+    expect(JSON.parse(decryptData(archive, key))).toEqual([message]);
+  });
+
+  test('boot reconciliation retires an unconfirmed generation and a fresh delivery can link', async () => {
+    const store = makeService();
+    const old = store.deliveryGeneration();
+    writeFileSync(join(dataDir, 'message-store-generation.json'), JSON.stringify({ generation: old, unconfirmed: true }));
+    const reopened = makeService();
+    expect(reopened.canAcceptDelivery(old)).toBe(false);
+    reopened.reconcileInterruptedPublication();
+    const fresh = reopened.deliveryGeneration();
+    expect(fresh).not.toBe(old);
+    const id = randomUUID();
+    const request: StoredApiRequest = { storeGeneration: fresh, state: 'pending', text: 'fresh', fingerprint: 'fresh', busyPolicy: 'reject' };
+    reopened.add('user', request.text, undefined, undefined, undefined, { id, metadata: request });
+    await reopened.flushRequestAdmission(fresh);
+    const reply = reopened.add('assistant', 'fresh reply', undefined, undefined, undefined, undefined, undefined, undefined, id);
+    await reopened.updateRequestState(id, 'completed', { request, message: reply, isCurrent: () => true });
+    expect(reopened.getCommittedRequestState(id, fresh)?.replyMessageId).toBe(reply.id);
   });
 
   test('restoring array history without its sidecar cannot cross the running boundary; complete restore retains identity', async () => {

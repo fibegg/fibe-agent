@@ -245,7 +245,7 @@ export class SessionRegistryService {
     const ctx = this.sessions.get(sessionId);
     if (!ctx) return;
     ctx.isClientConnected = false;
-    if (ctx.isProcessing) {
+    if (ctx.isProcessing || ctx.queuePreparations || ctx.queuedTurns.length) {
       ctx.destroyWhenIdle = true;
       this.logger.log(`Session detached while processing: ${sessionId}`);
       this.broadcastSessionCount();
@@ -260,6 +260,8 @@ export class SessionRegistryService {
       !ctx ||
       ctx.isClientConnected ||
       ctx.isProcessing ||
+      ctx.queuePreparations ||
+      ctx.queuedTurns.length ||
       !ctx.destroyWhenIdle
     )
       return;

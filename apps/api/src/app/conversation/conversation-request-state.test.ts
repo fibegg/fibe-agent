@@ -219,7 +219,7 @@ describe('Conversation delivery HTTP routes', () => {
       });
       const remove = fs.rmSync;
       const cleanup = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
-        if (path === directory) deletionEffects.push(['cleanup', directory]);
+        if (typeof path === 'string' && path.includes('.retired-conversation-')) deletionEffects.push(['cleanup', directory]);
         return remove(path, options);
       });
       try {

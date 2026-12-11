@@ -71,11 +71,11 @@ describe('ConversationManagerService', () => {
     );
   });
 
-  test('does not delete protected system conversations', () => {
+  test('does not delete protected system conversations', async () => {
     const manager = createManager();
 
-    expect(manager.delete(DEFAULT_CONVERSATION_ID)).toBe(false);
-    expect(manager.delete(INBOX_CONVERSATION_ID)).toBe(false);
+    expect(await manager.delete(DEFAULT_CONVERSATION_ID)).toBe(false);
+    expect(await manager.delete(INBOX_CONVERSATION_ID)).toBe(false);
     expect(manager.get(DEFAULT_CONVERSATION_ID)).toBeTruthy();
     expect(manager.get(INBOX_CONVERSATION_ID)).toBeTruthy();
   });
@@ -113,13 +113,13 @@ describe('ConversationManagerService', () => {
     );
   });
 
-  test('delete() removes the conversation directory from disk', () => {
+  test('delete() removes the conversation directory from disk', async () => {
     const manager = createManager();
     const meta = manager.create('To be deleted');
     const convDir = join(dataDir, 'conversations', meta.id);
     expect(existsSync(convDir)).toBe(true);
 
-    const ok = manager.delete(meta.id);
+    const ok = await manager.delete(meta.id);
     expect(ok).toBe(true);
     expect(existsSync(convDir)).toBe(false);
     expect(manager.list().find((m) => m.id === meta.id)).toBeUndefined();
@@ -147,7 +147,7 @@ describe('ConversationManagerService', () => {
     const manager = createManager();
     const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
     try {
-      expect(manager.delete(id)).toBe(true);
+      expect(await manager.delete(id)).toBe(true);
       expect(manager.get(id)).toBeUndefined();
       expect(bundle.messageStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
 
@@ -164,38 +164,46 @@ describe('ConversationManagerService', () => {
     }
   });
 
-  test('delete invalidates the old delivery before reuse even when cleanup and tombstone writes fail', async () => {
+  test('durable registration survives a restart before the index is written', async () => {
+    const manager = createManager();
+    const { id, requestId, generation } = await createLinkedConversation(manager);
+    try {
+      const reopened = createManager();
+      try {
+        expect(reopened.get(id)?.messageStore.getCommittedRequestState(requestId, generation)?.replyMessageId).toBeString();
+      } finally { await reopened.onModuleDestroy(); }
+    } finally { await manager.onModuleDestroy(); }
+  });
+
+  test('failed cleanup can only retry the retired directory and a stale index cannot restore the old bundle', async () => {
     const manager = createManager();
     const { id, requestId, generation, bundle } = await createLinkedConversation(manager);
-    const directory = manager.dataDirFor(id);
-    const tombstones = join(dataDir, 'conversations', 'tombstones.json');
+    await manager.onModuleDestroy();
+    const index = join(dataDir, 'conversations', 'index.json');
+    const staleIndex = readFileSync(index, 'utf8');
     const remove = fs.rmSync;
-    const write = fs.writeFileSync;
-    const cleanupFault = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
-      if (path === directory) throw new Error('conversation cleanup failed');
+    const fault = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+      if (String(path).includes('.retired-conversation-')) throw new Error('injected cleanup failure');
       return remove(path, options);
     });
-    const tombstoneFault = spyOn(fs, 'writeFileSync').mockImplementation((path, data, options) => {
-      if (path === tombstones) throw new Error('tombstone write failed');
-      return write(path, data, options);
-    });
-    try { expect(manager.delete(id)).toBe(true); }
-    finally {
-      cleanupFault.mockRestore();
-      tombstoneFault.mockRestore();
-      clearTimeout(manager['cleanupRetryTimer']);
-    }
-    expect(manager.get(id)).toBeUndefined();
-    expect(existsSync(tombstones)).toBe(false);
-    manager.createWithId(id);
-    const recreated = manager.get(id)!.messageStore;
     try {
-      expect(recreated.all().some(message => message.id === requestId)).toBe(true);
-      expect(recreated.matchesGeneration(generation)).toBe(false);
-      expect(recreated.getCommittedRequestState(requestId, generation)).toBeUndefined();
+      expect(await manager.delete(id)).toBe(true);
+      writeFileSync(index, staleIndex);
+      const reopened = createManager();
+      try {
+        expect(reopened.get(id)).toBeUndefined();
+        reopened.createWithId(id);
+        const replacement = reopened.get(id)!.messageStore;
+        expect(replacement.getCommittedRequestState(requestId, generation)).toBeUndefined();
+        const row = replacement.add('user', 'replacement');
+        await replacement.flush(true);
+        fault.mockRestore();
+        expect(reopened['retryTombstonedCleanup']()).toBe(0);
+        expect(readFileSync(join(reopened.dataDirFor(id), 'messages.json'), 'utf8')).toContain(row.id);
+      } finally { await reopened.onModuleDestroy(); }
     } finally {
+      fault.mockRestore();
       await bundle.messageStore.onModuleDestroy();
-      await recreated.onModuleDestroy();
       await manager.onModuleDestroy();
     }
   });
@@ -217,7 +225,7 @@ describe('ConversationManagerService', () => {
       return open(path, flags, mode);
     });
     try {
-      expect(manager.delete(id)).toBe(false);
+      expect(await manager.delete(id)).toBe(false);
       expect(manager.get(id)).toBe(bundle);
       expect(manager.list()).toEqual(conversations);
       expect(bundle.messageStore.all()).toEqual(messages);
@@ -256,7 +264,7 @@ describe('ConversationManagerService', () => {
       sync(fd);
     });
     try {
-      expect(manager.delete(id)).toBe(false);
+      expect(await manager.delete(id)).toBe(false);
       expect(failedGeneration).toBeString();
       expect(failedGeneration).not.toBe(generation);
       expect(manager.get(id)).toBe(bundle);
