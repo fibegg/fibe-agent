@@ -26,6 +26,11 @@ import { useChatAuth, type AuthModalState } from './use-chat-auth';
 
 const AUTO_AUTH_SUCCESS_EVENT = 'fibe:auto-auth-success';
 
+interface PromptRefresh {
+  events: Map<string, ServerMessage>;
+  answered: Set<string>;
+}
+
 export interface UseChatWebSocketResult {
   state: ChatState;
   agentMode: string;
@@ -94,6 +99,7 @@ export function useChatWebSocket(
   const [refreshingProviderUsage, setRefreshingProviderUsage] = useState(false);
   const providerUsageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const promptRefreshRef = useRef<PromptRefresh | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const responseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const offlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -128,6 +134,12 @@ export function useChatWebSocket(
     }, RESPONSE_TIMEOUT_MS);
   }, [clearResponseTimer]);
   const send = useCallback((msg: Record<string, unknown>) => {
+    const refresh = promptRefreshRef.current;
+    if (refresh && (msg.action === WS_ACTION.ANSWER_USER_QUESTION || msg.action === WS_ACTION.CONFIRM_ACTION_RESPONSE)) {
+      const id = msg.promptId ?? msg.questionId;
+      if (typeof id === 'string') refresh.answered.add(id);
+    }
+
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
@@ -175,16 +187,42 @@ export function useChatWebSocket(
     const url = query ? `${wsBase}/ws?${query}` : `${wsBase}/ws`;
     const ws = new WebSocket(url);
     wsRef.current = ws;
+    promptRefreshRef.current = null;
 
     const refreshPrompts = async () => {
+      const refresh: PromptRefresh = { events: new Map(), answered: new Set() };
+      promptRefreshRef.current = refresh;
       try {
         const res = await apiRequest(`/api/conversations/${encodeURIComponent(conversationId)}/live`);
         if (!res.ok) return;
         const snapshot = await res.json() as Pick<ServerMessage, 'pendingPrompts'>;
-        if (wsRef.current !== ws || !Array.isArray(snapshot.pendingPrompts)) return;
-        onLocalToolEventRef.current?.({ type: 'pending_prompts_snapshot', pendingPrompts: snapshot.pendingPrompts });
+        if (wsRef.current !== ws || promptRefreshRef.current !== refresh ||
+          !Array.isArray(snapshot.pendingPrompts)) return;
+
+        const pendingPrompts = snapshot.pendingPrompts.filter((prompt) => {
+          const id = prompt.promptId ?? prompt.questionId;
+          return !refresh.events.has(id) && !refresh.answered.has(id);
+        });
+        onLocalToolEventRef.current?.({ type: 'pending_prompts_snapshot', pendingPrompts });
+        for (const [id, event] of refresh.events) {
+          if (!refresh.answered.has(id)) onLocalToolEventRef.current?.(event);
+        }
       } catch { /* A later reconnect can recover pending prompts. */ }
+      finally {
+        if (promptRefreshRef.current === refresh) promptRefreshRef.current = null;
+      }
     };
+
+    const handlePrompt = (event: ServerMessage) => {
+      const id = event.promptId ?? event.questionId;
+      const refresh = promptRefreshRef.current;
+      if (refresh && id) {
+        if (refresh.answered.has(id)) return;
+        refresh.events.set(id, event);
+      }
+      onLocalToolEventRef.current?.(event);
+    };
+
     ws.onopen = () => {
       if (wsRef.current !== ws) return;
       if (reconnectTimerRef.current) {
@@ -382,8 +420,8 @@ export function useChatWebSocket(
       agent_mode_updated: (d) => {
         if (d.mode) setAgentMode(d.mode);
       },
-      ask_user_prompt: (d) => onLocalToolEventRef.current?.(d),
-      confirm_action_prompt: (d) => onLocalToolEventRef.current?.(d),
+      ask_user_prompt: handlePrompt,
+      confirm_action_prompt: handlePrompt,
       show_image: (d) => onLocalToolEventRef.current?.(d),
       notify: (d) => onLocalToolEventRef.current?.(d),
       [WS_EVENT.PROVIDER_USAGE_UPDATED]: ({ providerUsage }) => {
@@ -427,6 +465,7 @@ export function useChatWebSocket(
 
     ws.onclose = (event: CloseEvent) => {
       if (wsRef.current !== ws) return;
+      promptRefreshRef.current = null;
       finishProviderUsageRefresh();
 
       if (event.code === WS_CLOSE.UNAUTHORIZED) {
@@ -548,6 +587,7 @@ export function useChatWebSocket(
       clearResponseTimer();
       wsRef.current?.close();
       wsRef.current = null;
+      promptRefreshRef.current = null;
       finishProviderUsageRefresh();
     };
   }, [connect, clearResponseTimer, reconnect, finishProviderUsageRefresh]);

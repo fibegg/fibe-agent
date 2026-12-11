@@ -47,6 +47,60 @@ describe('useChatWebSocket', () => {
     expect(result.current.errorMessage).toBeNull();
   });
 
+  it.each(['open', 'stale response'])('preserves new prompts during a refresh on %s', async (trigger) => {
+    const socket: { onopen?: () => void; onmessage?: (event: MessageEvent) => void } = {};
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      set onopen(handler: () => void) { socket.onopen = handler; }
+      set onmessage(handler: (event: MessageEvent) => void) { socket.onmessage = handler; }
+    });
+    let resolveSnapshot!: (response: Response) => void;
+    vi.mocked(apiRequest).mockReturnValueOnce(new Promise((resolve) => {
+      resolveSnapshot = resolve;
+    }));
+    const onLocal = vi.fn();
+    const wrapper = ({ children }: { children: React.ReactNode }) => <MemoryRouter>{children}</MemoryRouter>;
+    const { result } = renderHook(
+      () => useChatWebSocket(undefined, undefined, undefined, undefined, undefined, undefined, onLocal),
+      { wrapper },
+    );
+    const emit = (data: Record<string, unknown>) => {
+      socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }));
+    };
+    const live = {
+      type: 'ask_user_prompt',
+      promptId: 'live',
+      questionId: 'live',
+      question: 'Latest question',
+      placeholder: '',
+    };
+
+    act(() => {
+      if (trigger === 'open') socket.onopen?.();
+      else emit({ type: 'error', error: 'stale_prompt', statusCode: 409 });
+      emit(live);
+      result.current.send({ action: 'confirm_action_response', promptId: 'answered', confirmed: true });
+    });
+    expect(onLocal).toHaveBeenLastCalledWith(live);
+    onLocal.mockClear();
+
+    const existing = { kind: 'question', promptId: 'existing', questionId: 'existing', question: 'Still pending', placeholder: '' };
+    await act(async () => {
+      resolveSnapshot(Response.json({ pendingPrompts: [
+        existing,
+        { kind: 'question', ...live, question: 'Older snapshot copy' },
+        { kind: 'confirmation', promptId: 'answered', questionId: 'answered', message: 'Already answered', confirmLabel: 'Yes', cancelLabel: 'No' },
+      ] }));
+    });
+    expect(onLocal.mock.calls).toEqual([
+      [{ type: 'pending_prompts_snapshot', pendingPrompts: [existing] }],
+      [live],
+    ]);
+  });
+
   it('refreshes provider usage on the socket and forwards snapshots and clears to the Bridge origin', () => {
     const socket: { onmessage?: (event: MessageEvent) => void } = {};
     const send = vi.fn();

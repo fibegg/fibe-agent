@@ -224,6 +224,12 @@ Prompt events `ask_user_prompt` / `confirm_action_prompt` include identical `pro
 
 ## Sequencing and reconnect
 
+On WebSocket open and after a stale prompt response, web chat requests the live prompt snapshot. It applies the latest in-flight snapshot for that socket, then reapplies newer prompt events by `promptId` (falling back to `questionId`). Local answers sent while the snapshot is pending are excluded from that merge. For example, this event can keep a question visible when it arrives during a refresh whose snapshot has an empty `pendingPrompts` array.
+
+```json
+{"type":"ask_user_prompt","conversationId":"inbox","promptId":"b8888888-8888-4888-8888-888888888888","questionId":"b8888888-8888-4888-8888-888888888888","kind":"question","question":"Which result should I use?","placeholder":""}
+```
+
 Live snapshots include `streamId: string` and `revision: number`. `stream_start`, `stream_chunk`, `stream_end`, and `queue_updated` events carry the same fields. Revisions increase per conversation per emitted event; snapshots read the last emitted revision. The stream identity is stable for a runtime's conversation sequencing epoch, changing after runtime restart or conversation deletion/recreation (revisions restart at zero). Gemma-routed CLI streams use the same sequencing and conversation broadcasts. Subscribe and buffer, fetch history/live, then apply only events in that epoch newer than the snapshot. A changed stream identity requires a fresh snapshot. There is no replay cursor. At stream end, refresh history and deduplicate by persisted message ID.
 
 Live snapshots and `stream_start`, `stream_chunk`, and `stream_end` events also include `structuredOutput: boolean`. It describes that stream, not the provider's capability: `true` for a turn requested with `responseFormat`, `false` for ordinary text and direct CLI turns. While a completed stream's text remains in the existing short-lived live snapshot, its flag is retained even after the active request settles. With no active or retained stream, the flag is `false`. Each following turn supplies its own value, so a conversation can mix structured and ordinary answers.
