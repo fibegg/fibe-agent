@@ -113,14 +113,7 @@ type RequestDelivery = {
   conversationId: string;
 };
 type ApiAdmission = RequestDelivery & { existing?: StoredMessage };
-type ReplyOrigin = {
-  store: MessageStoreService;
-  conversationId: string;
-  message: StoredMessage;
-  directory?: string;
-};
-type TurnReply = { origin: ReplyOrigin; owner?: RequestDelivery; promoting?: boolean };
-type ReplyExecution = { origin: ReplyOrigin; steers: Map<string, RequestDelivery> };
+type QueuedReply = { owner: RequestDelivery; promoting?: boolean };
 
 @Injectable()
 export class OrchestratorService implements OnModuleInit {
@@ -129,9 +122,7 @@ export class OrchestratorService implements OnModuleInit {
   private sharedIsAuthenticated = false;
   private readonly acceptedRequestIds = new Set<string>();
   private readonly steeredRequestIds = new Map<string, Set<string>>();
-  // Keep link eligibility separate from the legacy session-keyed settlement bookkeeping.
-  private readonly activeReplyExecutions = new WeakMap<SessionContext, ReplyExecution>();
-  private readonly queuedReplies = new WeakMap<QueuedAgentTurn, TurnReply>();
+  private readonly queuedReplies = new WeakMap<QueuedAgentTurn, QueuedReply>();
   private readonly rejectedReceipts = new Map<string, { fingerprint: string; outcome: ApiSendResult }>();
   private readonly requestAdmissions = new Map<string, { fingerprint: string; result: Promise<ApiSendResult> }>();
   /** Cached system prompt shared across all sessions. */
@@ -783,8 +774,7 @@ export class OrchestratorService implements OnModuleInit {
       throw error;
     }
     const { messageId, text: _text, imageUrls: urls, audioFilename: af, attachmentFilenames: att } = prepared;
-    void this.runAgentResponse(ctx, _text, urls, af, att, admission?.id, responseFormat,
-      { origin: prepared.origin, owner: admission })
+    void this.runAgentResponse(ctx, _text, urls, af, att, admission?.id, responseFormat, admission)
       .then(() => this.drainQueuedTurns(ctx))
       .catch((err) =>
         this.logger.warn('REST send-message agent run failed', err),
@@ -957,11 +947,7 @@ export class OrchestratorService implements OnModuleInit {
         (!(turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename) || ctx.strategy.supportsSteerContent)
       ) {
         const reply = this.queuedReplies.get(turn);
-        const delivery = reply?.promoting ? undefined : reply?.owner;
-        if (reply) {
-          if (reply.promoting) reply.owner = undefined;
-          reply.promoting = true;
-        }
+        if (reply) reply.promoting = true;
         if (this.stores(ctx).messageStore.getById(turn.messageId)?.apiRequest) {
           await this.stores(ctx).messageStore.updateRequestState(turn.messageId, 'running');
           this.stores(ctx).messageStore.assertRequestGeneration(turn.messageId);
@@ -969,13 +955,9 @@ export class OrchestratorService implements OnModuleInit {
         const steerText = (turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename)
           ? await this.chatPromptContext.buildFullPrompt(turn.displayText, turn.imageUrls, turn.audioFilename, turn.attachmentFilenames, undefined, ctx.conversationId)
           : turn.displayText;
-        const execution = this.activeReplyExecutions.get(ctx);
         const steerResult = await ctx.strategy.steerAgent(steerText);
         if (steerResult === 'handled') {
           if (this.stores(ctx).messageStore.getById(turn.messageId)?.apiRequest) this.trackSteeredRequest(ctx, turn.messageId);
-          if (delivery && reply?.owner === delivery && turn.policy === 'steer' && ctx.queuedTurns.includes(turn)) {
-            this.trackReplySteer(ctx, execution, delivery);
-          }
           ctx.queuedTurns = ctx.queuedTurns.filter((queued) => queued !== turn);
           this.emitQueueUpdate(ctx);
           return {
@@ -1231,7 +1213,6 @@ export class OrchestratorService implements OnModuleInit {
     imageUrls: string[];
     audioFilename: string | null;
     attachmentFilenames: string[] | undefined;
-    origin: ReplyOrigin;
   }> {
     const imageUrls: string[] = admission?.existing?.imageUrls ?? [];
     if (!admission?.existing && images?.length) {
@@ -1270,14 +1251,9 @@ export class OrchestratorService implements OnModuleInit {
         ...(attachmentFilenames ?? []).map(filename => this.uploadsService.getAttachmentMetadata(filename, ctx.conversationId, 'document')),
       ],
     );
-    const origin = {
-      store: ctxMsgStore,
-      conversationId: ctx.conversationId,
-      message: userMessage,
-      directory: ctxMsgStore.replyDirectory,
-    };
     try {
-      await ctxMsgStore.flush(!!admission);
+      if (admission) await ctxMsgStore.flushRequestAdmission(admission.generation);
+      else await ctxMsgStore.flush();
       if (admission) {
         ctxMsgStore.assertGeneration(admission.metadata.storeGeneration);
         if (ctxMsgStore.getById(userMessage.id) !== userMessage) throw new StoreGenerationChangedError();
@@ -1302,7 +1278,6 @@ export class OrchestratorService implements OnModuleInit {
       imageUrls,
       audioFilename,
       attachmentFilenames,
-      origin,
     };
   }
 
@@ -1314,7 +1289,7 @@ export class OrchestratorService implements OnModuleInit {
     attachmentFilenames?: string[],
     requestMessageId?: string,
     responseFormat?: ResponseFormat,
-    reply?: TurnReply,
+    owner?: RequestDelivery,
   ): Promise<void> {
     const requestStore = requestMessageId ? this.stores(ctx).messageStore : undefined;
     // Failure here leaves a recoverable pending turn and prevents every provider effect.
@@ -1339,10 +1314,6 @@ export class OrchestratorService implements OnModuleInit {
     const usageGeneration = this.providerUsage?.getGeneration();
     let requestState: 'completed' | 'failed' = 'completed';
     let replyMessage: StoredMessage | undefined;
-    const execution: ReplyExecution | undefined = reply && { origin: reply.origin, steers: new Map() };
-    const closeReplyAttribution = () => {
-      if (execution && this.activeReplyExecutions.get(ctx) === execution) this.activeReplyExecutions.delete(ctx);
-    };
     let accumulated = '';
     let rawReply = '';
     const finalizePlainText = () => {
@@ -1409,7 +1380,7 @@ export class OrchestratorService implements OnModuleInit {
                 action.command,
                 syntheticStepId,
                 syntheticStep,
-                reply?.owner,
+                owner,
               );
               return; // Short-circuit Big LLM
             } else if (action.type === 'DELEGATE_TO_AGENT') {
@@ -1540,7 +1511,6 @@ export class OrchestratorService implements OnModuleInit {
         );
       };
       if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
-      if (execution) this.activeReplyExecutions.set(ctx, execution);
       await ctx.strategy.executePromptStreaming(
         fullPrompt,
         model,
@@ -1553,7 +1523,6 @@ export class OrchestratorService implements OnModuleInit {
         systemPrompt || undefined,
         { effort, previousAssistantMessages, ...(responseFormat ? { responseFormat } : {}) },
       );
-      closeReplyAttribution();
       ctx.pendingSteerRestart = false;
       if (validate) {
         validateStructuredOutput(validate, structuredOutput);
@@ -1566,7 +1535,7 @@ export class OrchestratorService implements OnModuleInit {
         finalizePlainText();
       }
       replyMessage = finishAgentStream(
-        this.finishStreamDeps(ctx, reply?.owner),
+        this.finishStreamDeps(ctx, owner),
         accumulated,
         syntheticStepId,
         syntheticStep,
@@ -1574,7 +1543,6 @@ export class OrchestratorService implements OnModuleInit {
         structuredOutput,
       );
     } catch (err) {
-      closeReplyAttribution();
       requestState = 'failed';
       const raw = err instanceof Error ? err.message : String(err);
       this.providerUsage?.recordQuotaFailure(raw, usageGeneration);
@@ -1582,7 +1550,7 @@ export class OrchestratorService implements OnModuleInit {
         finalizePlainText();
         if (accumulated.trim()) {
           replyMessage = finishAgentStream(
-            this.finishStreamDeps(ctx, reply?.owner),
+            this.finishStreamDeps(ctx, owner),
             accumulated,
             syntheticStepId,
             syntheticStep,
@@ -1658,9 +1626,8 @@ export class OrchestratorService implements OnModuleInit {
       for (const id of settledRequests) {
         try {
           const store = this.stores(ctx).messageStore;
-          const delivery = id === requestMessageId ? reply?.owner : execution?.steers.get(id);
-          const link = replyMessage && delivery?.store === store
-            ? { request: delivery.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, delivery) }
+          const link = replyMessage && id === requestMessageId && owner?.store === store
+            ? { request: owner.metadata, message: replyMessage, isCurrent: () => this.matchesReplyDelivery(ctx, owner) }
             : undefined;
           await store.updateRequestState(id, requestState, link);
         } catch {
@@ -1749,7 +1716,6 @@ export class OrchestratorService implements OnModuleInit {
       imageUrls,
       audioFilename,
       attachmentFilenames: att,
-      origin,
     } = await this.addUserMessageAndEmit(
       ctx,
       text,
@@ -1758,7 +1724,7 @@ export class OrchestratorService implements OnModuleInit {
       audioFilenameFromClient,
       attachmentFilenames,
     );
-    await this.runAgentResponse(ctx, _t, imageUrls, audioFilename, att, undefined, responseFormat, { origin });
+    await this.runAgentResponse(ctx, _t, imageUrls, audioFilename, att, undefined, responseFormat);
     await this.drainQueuedTurns(ctx);
   }
 
@@ -1871,13 +1837,9 @@ export class OrchestratorService implements OnModuleInit {
       const steerText = hasContent
         ? await this.chatPromptContext.buildFullPrompt(saved.text, saved.imageUrls, saved.audioFilename, saved.attachmentFilenames, undefined, processingCtx.conversationId)
         : saved.text;
-      const execution = this.activeReplyExecutions.get(processingCtx);
       const steerResult = await processingCtx.strategy.steerAgent(steerText);
       if (steerResult === 'handled') {
-        if (payload.admission) {
-          this.trackSteeredRequest(processingCtx, saved.messageId);
-          this.trackReplySteer(processingCtx, execution, payload.admission);
-        }
+        if (payload.admission) this.trackSteeredRequest(processingCtx, saved.messageId);
         processingCtx.pendingSteerRestart = false;
         return {
           accepted: true,
@@ -1907,7 +1869,7 @@ export class OrchestratorService implements OnModuleInit {
       policy: resolvedPolicy,
       createdAt: new Date().toISOString(),
     };
-    this.queuedReplies.set(turn, { origin: saved.origin, owner: resolvedPolicy === 'queue' ? payload.admission : undefined });
+    if (resolvedPolicy === 'queue' && payload.admission) this.queuedReplies.set(turn, { owner: payload.admission });
     processingCtx.queuedTurns.push(turn);
     this.emitQueueUpdate(processingCtx);
     return { accepted: true, messageId: saved.messageId, resolvedPolicy, resolution: 'queued', ...(policy === 'steer' ? { fallbackReason: structuredTurn ? 'structured_output_requires_new_turn' : unsupportedContent ? 'steer_unsupported_content' : processingCtx.strategy.steerAgent ? 'steer_queued' : 'steer_unsupported' } : {}) };
@@ -1938,7 +1900,7 @@ export class OrchestratorService implements OnModuleInit {
         next.attachmentFilenames,
         this.stores(ctx).messageStore.getById(next.messageId)?.apiRequest ? next.messageId : undefined,
         next.responseFormat,
-        reply && { origin: reply.origin, owner: reply.promoting ? undefined : reply.owner },
+        reply?.promoting ? undefined : reply?.owner,
       );
     }
   }
@@ -1947,17 +1909,6 @@ export class OrchestratorService implements OnModuleInit {
     const ids = this.steeredRequestIds.get(ctx.sessionId) ?? new Set<string>();
     ids.add(messageId);
     this.steeredRequestIds.set(ctx.sessionId, ids);
-  }
-
-  private trackReplySteer(ctx: SessionContext, execution: ReplyExecution | undefined, delivery: RequestDelivery): void {
-    if (!execution || this.activeReplyExecutions.get(ctx) !== execution) return;
-    const { origin } = execution;
-    if (origin.conversationId === delivery.conversationId && origin.store === delivery.store &&
-        (origin.message.apiRequest?.storeGeneration === undefined || origin.message.apiRequest.storeGeneration === delivery.generation) &&
-        origin.store.getById(origin.message.id) === origin.message && this.matchesReplyDelivery(ctx, delivery) &&
-        origin.directory && origin.directory === origin.store.replyDirectory) {
-      execution.steers.set(delivery.id, delivery);
-    }
   }
 
   private normalizeBusyPolicy(policy: BusyPolicy | undefined): BusyPolicy {

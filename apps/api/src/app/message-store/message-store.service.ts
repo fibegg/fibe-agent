@@ -2,7 +2,7 @@ import type { ResponseFormat } from '@shared/response-format';
 import type { AttachmentMetadata } from '@shared/types';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ConfigService } from '../config/config.service';
 import { SequentialJsonWriter } from '../persistence/sequential-json-writer';
@@ -49,16 +49,12 @@ export interface StoredApiRequest {
   };
   state: 'pending' | 'running' | 'completed' | 'failed' | 'outcome_unknown';
   replyMessageId?: string;
-  /** Matches the generation's current reply epoch only for safely retained associations. */
-  replyCommitEpoch?: string;
+  replyCommitEpoch?: string; // retained for projection of history from the earlier writer
+  replyPublication?: true;
 }
 
-type GenerationMetadata = {
-  generation: string;
-  directory?: string;
-  replyEpoch?: string;
-  replyCheckpoints?: Record<string, string>;
-};
+type Publication = { file: string; directory: string };
+type GenerationMetadata = { generation: string; publication?: Publication; unconfirmed?: true };
 
 export interface CommittedRequestState {
   requestId: string;
@@ -67,17 +63,26 @@ export interface CommittedRequestState {
 }
 
 export type PublicMessage = Omit<StoredMessage, 'replyRequestId' | 'apiRequest'> & {
-  apiRequest?: Omit<StoredApiRequest, 'replyMessageId' | 'replyCommitEpoch'>;
+  apiRequest?: Omit<StoredApiRequest, 'replyMessageId' | 'replyCommitEpoch' | 'replyPublication'>;
   requestId?: string;
 };
 
 export function toPublicMessage(message: StoredMessage): PublicMessage {
   const { replyRequestId, ...result } = message;
   if (result.apiRequest) {
-    const { replyMessageId: _replyMessageId, replyCommitEpoch: _replyCommitEpoch, ...apiRequest } = result.apiRequest;
+    const { replyMessageId: _replyMessageId, replyCommitEpoch: _replyCommitEpoch, replyPublication: _replyPublication, ...apiRequest } = result.apiRequest;
     result.apiRequest = apiRequest;
   }
   return result.role === 'assistant' && replyRequestId ? { ...result, requestId: replyRequestId } : result;
+}
+
+function identity(stat: BigIntStats): string {
+  if (!stat.ino || !stat.birthtimeNs) throw new Error('Cannot identify the history file version');
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+function fileVersion(stat: BigIntStats): string {
+  return `${identity(stat)}:${stat.mtimeNs}:${stat.size}`;
 }
 
 /** Alias for consumers that import the story-entry type from this module. */
@@ -89,6 +94,7 @@ export class StoreGenerationChangedError extends Error {
 
 @Injectable()
 export class MessageStoreService implements OnModuleDestroy {
+  private static readonly unavailablePaths = new Set<string>();
   private messages: StoredMessage[] = [];
   /** O(1) lookups and mutations by message ID. */
   private readonly indexById = new Map<string, StoredMessage>();
@@ -96,7 +102,6 @@ export class MessageStoreService implements OnModuleDestroy {
   private readonly previousMessagesPath: string;
   private readonly generationPath: string;
   private readonly jsonWriter: SequentialJsonWriter;
-  private observedDirectory?: string;
   private corruptHistory = false;
 
   constructor(private readonly config: ConfigService) {
@@ -104,15 +109,12 @@ export class MessageStoreService implements OnModuleDestroy {
     this.storePath = join(dir, 'messages.json');
     this.previousMessagesPath = join(dir, 'messages.previous.json');
     this.generationPath = join(dir, 'message-store-generation.json');
-    this.observedDirectory = this.directoryIdentity();
 
     this.jsonWriter = new SequentialJsonWriter(
       this.storePath,
       () => this.messages,
       this.config.getEncryptionKey(),
       200, // debounce: rapid successive writes coalesce into one atomic flush
-      true, // observe publication of the shared history path
-      () => this.fenceOverlappingReplies(),
     );
 
     if (existsSync(this.storePath)) {
@@ -144,51 +146,69 @@ export class MessageStoreService implements OnModuleDestroy {
     return this.indexById.get(id);
   }
 
-  /** Reads the active conversation's acknowledged history without creating a delivery scope. */
   getCommittedRequestState(requestId: string, storeGeneration: string): CommittedRequestState | undefined {
     requestId = requestId.toLowerCase();
-    const metadata = this.readReplyGeneration(storeGeneration);
-    if (!metadata) return undefined;
-    const live = this.indexById.get(requestId);
+    if (this.lookupUnavailable()) return undefined;
+    const live = this.messages.find(message => message.id === requestId);
     if (live?.role !== 'user' || live.apiRequest?.storeGeneration !== storeGeneration) return undefined;
-
-    const unconfirmed = metadata.replyCheckpoints?.[requestId];
-    const data = this.jsonWriter.readCommittedContents(unconfirmed);
-    if (data === undefined) return undefined;
-    const history: StoredMessage[] = JSON.parse(decryptData(data, this.config.getEncryptionKey()));
-    if (!Array.isArray(history)) return undefined;
-    const saved = history.find(message => message?.id === requestId);
-    const receipt = saved?.apiRequest;
-    if (saved?.role !== 'user' || saved.created_at !== live.created_at ||
-        receipt?.storeGeneration !== storeGeneration || receipt.fingerprint !== live.apiRequest.fingerprint) return undefined;
-
-    const executionState = receipt.state;
-    let replyMessageId: string | null = null;
-    if (!unconfirmed && metadata.directory && receipt.replyCommitEpoch === (metadata.replyEpoch ?? metadata.generation) && receipt.replyMessageId &&
-        (executionState === 'completed' || executionState === 'failed')) {
-      const activeReply = this.indexById.get(receipt.replyMessageId);
-      const savedReply = history.find(message => message?.id === receipt.replyMessageId);
-      if (activeReply?.role === 'assistant' && savedReply?.role === 'assistant' &&
-          activeReply.created_at === savedReply.created_at && activeReply.body === savedReply.body) {
-        replyMessageId = savedReply.id;
+    try {
+      const metadata = this.readGenerationMetadata();
+      if (metadata?.generation !== storeGeneration) return undefined;
+      if (metadata.unconfirmed) this.latchDeliveryLookup();
+      if (!metadata.publication || metadata.unconfirmed) return undefined;
+      const fd = openSync(this.storePath, 'r');
+      let history: StoredMessage[];
+      try {
+        if (fileVersion(fstatSync(fd, { bigint: true })) !== metadata.publication.file ||
+            !this.matchesPublication(metadata.publication)) {
+          this.latchDeliveryLookup();
+          return undefined;
+        }
+        history = JSON.parse(decryptData(readFileSync(fd, 'utf8'), this.config.getEncryptionKey()));
+      } finally { closeSync(fd); }
+      if (!Array.isArray(history)) {
+        this.latchDeliveryLookup();
+        return undefined;
       }
+      const saved = history.find(message => message.id === requestId);
+      const receipt = saved?.apiRequest;
+      if (saved?.role !== 'user' || saved.created_at !== live.created_at ||
+          receipt?.storeGeneration !== storeGeneration || receipt.fingerprint !== live.apiRequest.fingerprint) return undefined;
+      const executionState = receipt.state;
+      let replyMessageId: string | null = null;
+      if ((executionState === 'completed' || executionState === 'failed') &&
+          receipt.replyPublication === true && receipt.replyMessageId) {
+        const reply = this.messages.find(message => message.id === receipt.replyMessageId);
+        const persisted = history.find(message => message.id === receipt.replyMessageId);
+        if (reply?.role === 'assistant' && reply.replyRequestId === requestId &&
+            persisted?.role === 'assistant' && persisted.replyRequestId === requestId &&
+            reply.body === persisted.body && reply.created_at === persisted.created_at) replyMessageId = reply.id;
+      }
+      return { requestId, executionState, replyMessageId };
+    } catch {
+      this.latchDeliveryLookup();
+      return undefined;
     }
-    return { requestId, executionState, replyMessageId };
   }
 
   /** Only explicit delivery admission creates this metadata; history stays an array. */
   deliveryGeneration(): string {
     if (this.corruptHistory) throw new Error('Cannot admit delivery with corrupt message history');
-    const existing = this.readGeneration();
-    if (existsSync(this.storePath)) return existing ?? this.writeGeneration();
-    // A sidecar without its history is incomplete recovery, not the old scope.
-    if (existing) {
-      this.messages = [];
-      this.indexById.clear();
+    try {
+      const existing = this.readGeneration();
+      if (existsSync(this.storePath)) return existing ?? this.writeGeneration();
+      // A sidecar without its history is incomplete recovery, not the old scope.
+      if (existing) {
+        this.messages = [];
+        this.indexById.clear();
+      }
+      const history = JSON.stringify(this.messages);
+      this.writeDurably(this.storePath, this.config.getEncryptionKey() ? encryptData(history, this.config.getEncryptionKey()) : history);
+      return this.writeGeneration();
+    } catch (error) {
+      this.latchDeliveryLookup();
+      throw error;
     }
-    const history = JSON.stringify(this.messages);
-    this.writeDurably(this.storePath, this.config.getEncryptionKey() ? encryptData(history, this.config.getEncryptionKey()) : history);
-    return this.writeGeneration();
   }
 
   matchesGeneration(expected: string | undefined): boolean {
@@ -206,45 +226,46 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   matchesReplyScope(expected: string): boolean {
-    return !!this.readReplyGeneration(expected);
-  }
-
-  get replyDirectory(): string | undefined {
-    return this.observedDirectory;
-  }
-
-  private directoryIdentity(): string | undefined {
     try {
-      const directory = statSync(dirname(this.storePath), { bigint: true });
-      return `${directory.dev}:${directory.ino}:${directory.birthtimeNs}`;
+      if (this.lookupUnavailable() || !this.matchesGeneration(expected)) return false;
+      const metadata = this.readGenerationMetadata();
+      if (metadata?.unconfirmed || (metadata?.publication && !this.matchesPublication(metadata.publication))) {
+        this.latchDeliveryLookup();
+        return false;
+      }
+      return true;
     } catch {
-      return undefined;
+      this.latchDeliveryLookup();
+      return false;
     }
   }
 
-  private isTombstoned(): boolean {
-    const directory = dirname(this.storePath);
-    const parent = dirname(directory);
+  latchDeliveryLookup(): void {
+    MessageStoreService.unavailablePaths.add(resolve(this.storePath));
+  }
+
+  private lookupUnavailable(): boolean {
+    if (this.corruptHistory || MessageStoreService.unavailablePaths.has(resolve(this.storePath))) return true;
+    const dir = dirname(this.storePath);
+    const parent = dirname(dir);
     if (basename(parent) !== 'conversations') return false;
-    // ConversationManagerService keeps this list beside the named directories.
     try {
       const entries: unknown = JSON.parse(readFileSync(join(parent, 'tombstones.json'), 'utf8'));
-      return !Array.isArray(entries) || entries.some(entry =>
-        entry?.id === basename(directory) || (typeof entry?.dir === 'string' && resolve(entry.dir) === resolve(directory)));
+      if (Array.isArray(entries) && entries.every(entry => typeof entry?.id === 'string' && entry.id !== basename(dir))) return false;
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     }
+    this.latchDeliveryLookup();
+    return true;
   }
 
-  private readReplyGeneration(expected: string): GenerationMetadata | undefined {
-    if (this.corruptHistory || !existsSync(this.storePath) || this.isTombstoned()) return undefined;
-    const directory = this.directoryIdentity();
-    const metadata = this.readGenerationMetadata();
-    if (!directory || metadata?.generation !== expected ||
-        (metadata.directory !== undefined && metadata.directory !== directory)) return undefined;
-    if (metadata.directory === undefined && this.observedDirectory && this.observedDirectory !== directory) return undefined;
-    this.observedDirectory = directory;
-    return metadata;
+  private matchesPublication(publication: Publication): boolean {
+    return publication.directory === identity(statSync(dirname(this.storePath), { bigint: true })) &&
+      publication.file === fileVersion(statSync(this.storePath, { bigint: true }));
+  }
+
+  private readGeneration(): string | undefined {
+    return this.readGenerationMetadata()?.generation;
   }
 
   private readGenerationMetadata(): GenerationMetadata | undefined {
@@ -256,80 +277,39 @@ export class MessageStoreService implements OnModuleDestroy {
     return metadata;
   }
 
-  private readGeneration(): string | undefined {
-    return this.readGenerationMetadata()?.generation;
-  }
-
   private writeGeneration(): string {
     const generation = randomUUID();
-    const directory = this.directoryIdentity();
-    this.writeDurably(this.generationPath, JSON.stringify({ generation, directory }));
-    this.observedDirectory = directory;
+    this.writeDurably(this.generationPath, JSON.stringify({ generation }));
     return generation;
   }
 
-  /** Lost ordering can make an old, previously valid association reappear in the final file. */
-  private fenceOverlappingReplies(): void {
-    const metadata = this.readGenerationMetadata();
-    if (!metadata?.directory) return;
-    this.writeDurably(this.generationPath, JSON.stringify({ ...metadata, replyEpoch: randomUUID() }));
-  }
-
-  private beginSettlementCheckpoint(id: string, generation: string | undefined): {
-    token: string; epoch: string; confirm: () => void;
-  } | undefined {
-    if (!generation) return undefined;
-    const metadata = this.readReplyGeneration(generation);
-    if (!metadata || metadata.replyCheckpoints?.[id]) return undefined;
-    const token = randomUUID();
-    // Install the guard before the history rename, so losing process memory cannot expose an uncertain settlement.
-    try {
-      this.writeDurably(this.generationPath, JSON.stringify({
-        ...metadata,
-        directory: metadata.directory ?? this.directoryIdentity(),
-        replyCheckpoints: { ...metadata.replyCheckpoints, [id]: token },
-      }));
-    } catch {
-      return undefined;
-    }
-    return {
-      token,
-      epoch: metadata.replyEpoch ?? generation,
-      confirm: () => {
-        try {
-          const current = this.readReplyGeneration(generation);
-          if (current?.replyCheckpoints?.[id] !== token) return;
-          const { replyCheckpoints, ...scope } = current;
-          delete replyCheckpoints[id];
-          this.writeDurably(this.generationPath, JSON.stringify(Object.keys(replyCheckpoints).length
-            ? { ...scope, replyCheckpoints }
-            : scope));
-        } catch {
-          // History was synced. A retained guard only makes this delivery unavailable.
-        }
-      },
-    };
-  }
-
-  private writeDurably(path: string, content: string): void {
+  private writeDurably(path: string, content: string, identify = false): string | undefined {
     const dir = dirname(path);
     mkdirSync(dir, { recursive: true });
     const temporary = `${path}.${randomUUID()}.tmp`;
-    const fd = openSync(temporary, 'wx', 0o600);
+    let version: string | undefined;
     try {
-      writeFileSync(fd, content, 'utf8');
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    try {
+      const fd = openSync(temporary, 'wx', 0o600);
+      try {
+        writeFileSync(fd, content, 'utf8');
+        fsyncSync(fd);
+        if (identify) version = fileVersion(fstatSync(fd, { bigint: true }));
+      } finally { closeSync(fd); }
       renameSync(temporary, path);
       const directoryFd = openSync(dir, 'r');
       try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
     } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+    return version;
   }
 
-  private rotateGeneration(): void {
+  invalidateDeliveryGeneration(): void {
     // Read disk, not an instance cache: legacy and scoped stores can share this directory.
-    if (existsSync(this.generationPath) || this.messages.some((message) => message.apiRequest)) this.writeGeneration();
+    try {
+      if (existsSync(this.generationPath) || this.messages.some((message) => message.apiRequest)) this.writeGeneration();
+    } catch (error) {
+      this.latchDeliveryLookup();
+      throw error;
+    }
   }
 
   add(
@@ -361,7 +341,7 @@ export class MessageStoreService implements OnModuleDestroy {
 
     this.messages.push(msg);
     this.indexById.set(msg.id, msg);
-    this.jsonWriter.schedule(!!request);
+    this.jsonWriter.schedule();
     return msg;
   }
 
@@ -378,7 +358,7 @@ export class MessageStoreService implements OnModuleDestroy {
   removeById(id: string, rotateGeneration = true): boolean {
     const msg = this.indexById.get(id);
     if (!msg) return false;
-    if (rotateGeneration && msg.apiRequest) this.rotateGeneration();
+    if (rotateGeneration && msg.apiRequest) this.invalidateDeliveryGeneration();
     this.indexById.delete(id);
     this.messages = this.messages.filter((m) => m.id !== id);
     this.jsonWriter.schedule();
@@ -386,7 +366,7 @@ export class MessageStoreService implements OnModuleDestroy {
   }
 
   clear(): void {
-    this.rotateGeneration();
+    this.invalidateDeliveryGeneration();
     this.corruptHistory = false;
     this.messages = [];
     this.indexById.clear();
@@ -398,7 +378,7 @@ export class MessageStoreService implements OnModuleDestroy {
    * A single rolling archive is kept (previous is overwritten on each reset).
    */
   reset(): void {
-    this.rotateGeneration();
+    this.invalidateDeliveryGeneration();
     this.corruptHistory = false;
     if (this.messages.length > 0) {
       try {
@@ -408,6 +388,7 @@ export class MessageStoreService implements OnModuleDestroy {
           'utf8',
         );
       } catch (err) {
+        if (this.messages.some(message => message.replyRequestId)) this.latchDeliveryLookup();
         console.error('Failed to archive messages to previous:', err);
       }
     }
@@ -446,13 +427,19 @@ export class MessageStoreService implements OnModuleDestroy {
     return this.jsonWriter.flush(strict);
   }
 
+  flushRequestAdmission(generation: string | undefined): Promise<void> {
+    return this.checkpoint(generation);
+  }
+
   async saveRequestOutcome(id: string, outcome: NonNullable<StoredApiRequest['outcome']>): Promise<void> {
     const request = this.indexById.get(id)?.apiRequest;
     if (!request) throw new StoreGenerationChangedError();
     this.assertGeneration(request.storeGeneration);
-    request.outcome = { ...outcome };
-    this.jsonWriter.schedule(true);
-    await this.flush(true);
+    await this.checkpoint(request.storeGeneration, () => {
+      const previous = request.outcome;
+      request.outcome = { ...outcome };
+      return () => { request.outcome = previous; };
+    });
   }
 
   async updateRequestState(
@@ -466,40 +453,75 @@ export class MessageStoreService implements OnModuleDestroy {
       return;
     }
     if (state === 'running') this.assertGeneration(request.storeGeneration);
-    this.jsonWriter.scheduleCheckpoint(() => {
-      if (this.indexById.get(id)?.apiRequest !== request) return;
+    await this.checkpoint(request.storeGeneration, canPublish => {
+      if (this.indexById.get(id)?.apiRequest !== request) {
+        if (state === 'running') throw new StoreGenerationChangedError();
+        return;
+      }
       if (state === 'running') {
         this.assertGeneration(request.storeGeneration);
       }
       const previous = request.state;
       const previousReply = request.replyMessageId;
-      const previousEpoch = request.replyCommitEpoch;
-      const terminal = state === 'completed' || state === 'failed';
-      const link = terminal && reply?.request === request &&
-        reply.message.role === 'assistant' && this.indexById.get(reply.message.id) === reply.message && reply.isCurrent();
-      const checkpoint = terminal ? this.beginSettlementCheckpoint(id, request.storeGeneration) : undefined;
+      const previousPublication = request.replyPublication;
+      const ownsReply = canPublish && (state === 'completed' || state === 'failed') && reply?.request === request &&
+        reply.message.role === 'assistant' && reply.message.replyRequestId === id &&
+        this.messages.includes(reply.message) && reply.isCurrent();
       request.state = state;
-      if (link && checkpoint) {
+      if (ownsReply) {
         request.replyMessageId = reply.message.id;
-        request.replyCommitEpoch = checkpoint.epoch;
+        request.replyPublication = true;
       } else if (state !== previous) {
         delete request.replyMessageId;
-        delete request.replyCommitEpoch;
+        delete request.replyPublication;
       }
-      const rollback = () => {
+      return () => {
         request.state = previous;
         if (previousReply === undefined) delete request.replyMessageId;
         else request.replyMessageId = previousReply;
-        if (previousEpoch === undefined) delete request.replyCommitEpoch;
-        else request.replyCommitEpoch = previousEpoch;
+        if (previousPublication === undefined) delete request.replyPublication;
+        else request.replyPublication = previousPublication;
       };
-      return checkpoint ? { ...checkpoint, rollback } : rollback;
     });
-    await this.flush(true);
     if (state === 'running') {
       this.assertGeneration(request.storeGeneration);
       if (this.indexById.get(id)?.apiRequest !== request) throw new StoreGenerationChangedError();
     }
+  }
+
+  private async checkpoint(generation?: string, prepare?: (canPublish: boolean) => (() => void) | undefined): Promise<void> {
+    const written = this.jsonWriter.scheduleCheckpoint(() => {
+      let rollback: (() => void) | undefined;
+      try {
+        // The legacy writer refuses to publish into a missing conversation directory.
+        const directory = identity(statSync(dirname(this.storePath), { bigint: true }));
+        const metadata = generation ? this.readGenerationMetadata() : undefined;
+        if (metadata?.publication && !this.matchesPublication(metadata.publication)) this.latchDeliveryLookup();
+        const canPublish = !!metadata && metadata.generation === generation && !metadata.unconfirmed && !this.lookupUnavailable();
+        // This is synchronous inside the writer queue. A reader before it starts sees the previous file and proof.
+        if (canPublish) this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true }));
+        rollback = prepare?.(canPublish);
+        const json = JSON.stringify(this.messages, null, 2);
+        const key = this.config.getEncryptionKey();
+        const file = this.writeDurably(this.storePath, key ? encryptData(json, key) : json, canPublish);
+        if (canPublish) {
+          if (!file || !this.matchesPublication({ file, directory }) || this.readGeneration() !== generation) {
+            throw new Error('Cannot confirm the active history publication');
+          }
+          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication: { file, directory } }));
+        }
+      } catch (error) {
+        rollback?.();
+        this.latchDeliveryLookup();
+        try {
+          if (generation && this.readGeneration() === generation) {
+            this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true }));
+          }
+        } catch { /* The in-process latch remains closed. */ }
+        throw error;
+      }
+    });
+    await Promise.all([this.flush(true), written]);
   }
 
   updateRequestQueueOrder(id: string, queueOrder: number): void {

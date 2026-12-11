@@ -1,77 +1,13 @@
 import { expect, spyOn, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import * as fsPromises from 'node:fs/promises';
+import * as fs from 'node:fs';
+import * as asyncFs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MessageStoreService, type StoredApiRequest } from './message-store.service';
-import { SequentialJsonWriter } from '../persistence/sequential-json-writer';
-
-test('a request reads its own committed settlement and requires the exact durable reply', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'msg-request-checkpoint-'));
-  const config = { getConversationDataDir: () => dir, getEncryptionKey: () => undefined };
-  const store = new MessageStoreService(config as never);
-  const requestId = 'a1111111-1111-4111-8111-111111111111';
-  const generation = store.deliveryGeneration();
-  const request: StoredApiRequest = {
-    state: 'pending', storeGeneration: generation, text: 'request', fingerprint: 'request', busyPolicy: 'reject',
-  };
-
-  try {
-    store.add('user', request.text, undefined, undefined, undefined, { id: requestId, metadata: request });
-    expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();
-    await store.flush(true);
-    expect(store.getCommittedRequestState(requestId, generation)).toEqual({
-      requestId, executionState: 'pending', replyMessageId: null,
-    });
-    await store.updateRequestState(requestId, 'running');
-
-    const reply = store.add('assistant', 'reply');
-    const writer = store['jsonWriter'] as unknown as { writeAtomically(data: string, strict?: boolean): Promise<void> };
-    const writeAtomically = writer.writeAtomically.bind(writer);
-    const published = Promise.withResolvers<void>();
-    const acknowledge = Promise.withResolvers<void>();
-    const write = spyOn(writer, 'writeAtomically').mockImplementationOnce(async (data, strict) => {
-      await writeAtomically(data, strict);
-      published.resolve();
-      await acknowledge.promise;
-    });
-    const settlement = store.updateRequestState(requestId, 'completed', {
-      request, message: reply, isCurrent: () => store.matchesGeneration(generation),
-    });
-    try {
-      await published.promise;
-      expect(store.getCommittedRequestState(requestId, generation)).toEqual({
-        requestId, executionState: 'running', replyMessageId: null,
-      });
-    } finally {
-      acknowledge.resolve();
-      await settlement;
-      write.mockRestore();
-    }
-    expect(store.getCommittedRequestState(requestId.toUpperCase(), generation)).toEqual({
-      requestId, executionState: 'completed', replyMessageId: reply.id,
-    });
-
-    const otherWriter = new MessageStoreService(config as never);
-    try {
-      otherWriter.removeById(reply.id);
-      await otherWriter.flush(true);
-      expect(store.getById(reply.id)).toBe(reply);
-      expect(store.getCommittedRequestState(requestId, generation)).toEqual({
-        requestId, executionState: 'completed', replyMessageId: null,
-      });
-    } finally {
-      await otherWriter.onModuleDestroy();
-    }
-  } finally {
-    await store.onModuleDestroy();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 const requestId = 'a1111111-1111-4111-8111-111111111111';
 
-function reopenStore(dir: string): MessageStoreService {
+function openStore(dir: string): MessageStoreService {
   return new MessageStoreService({ getConversationDataDir: () => dir, getEncryptionKey: () => undefined } as never);
 }
 
@@ -81,182 +17,242 @@ async function admit(store: MessageStoreService) {
     state: 'pending', storeGeneration: generation, text: 'request', fingerprint: 'request', busyPolicy: 'reject',
   };
   store.add('user', request.text, undefined, undefined, undefined, { id: requestId, metadata: request });
-  await store.flush(true);
+  expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();
+  await (store.flushRequestAdmission?.(generation) ?? store.flush(true));
   await store.updateRequestState(requestId, 'running');
-  const reply = store.add('assistant', 'reply');
+  const reply = store.add('assistant', 'reply', undefined, undefined, undefined, undefined, undefined, undefined, requestId);
   const settle = () => store.updateRequestState(requestId, 'completed', {
     request, message: reply, isCurrent: () => store.matchesGeneration(generation),
   });
   return { generation, reply, settle };
 }
 
-function pausePublication(store: MessageStoreService, failure?: Error) {
-  const writer = store['jsonWriter'] as unknown as { writeAtomically(data: string, strict?: boolean): Promise<void> };
-  const writeAtomically = writer.writeAtomically.bind(writer);
-  const published = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  const write = spyOn(writer, 'writeAtomically').mockImplementationOnce(async (data, strict) => {
-    await writeAtomically(data, strict);
-    published.resolve();
-    await resume.promise;
-    if (failure) throw failure;
-  });
-  return { published: published.promise, resume: resume.resolve, restore: () => write.mockRestore() };
+async function withStore(run: (store: MessageStoreService, dir: string) => Promise<void>): Promise<void> {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'msg-publication-'));
+  const store = openStore(dir);
+  try { await run(store, dir); }
+  finally {
+    await store.onModuleDestroy();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
-test('overlapping writers cannot revive an earlier link while the restoring snapshot is unconfirmed', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'msg-overlap-'));
-  const scoped = reopenStore(dir);
-  let replacing: MessageStoreService | undefined;
+function forgetProcessLatch(dir: string): void {
+  MessageStoreService['unavailablePaths']?.delete(join(dir, 'messages.json'));
+}
+
+test('a proved reply must come from the row that the active history currently serves', () => withStore(async (store, dir) => {
+  const { generation, reply, settle } = await admit(store);
+  await settle();
+  expect(store.getCommittedRequestState(requestId.toUpperCase(), generation)).toEqual({
+    requestId, executionState: 'completed', replyMessageId: reply.id,
+  });
+  const reopened = openStore(dir);
   try {
-    const { generation, reply, settle } = await admit(scoped);
-    await settle();
-    expect(scoped.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
-    replacing = reopenStore(dir);
-    const removal = pausePublication(replacing);
-    const stale = pausePublication(scoped, new Error('restoration failed after rename'));
-    replacing.removeById(reply.id);
-    const removed = replacing.flush(true);
-    let restored: Promise<unknown> | undefined;
-    try {
-      await removal.published;
-      scoped.add('user', 'ordinary write from the still-linked store');
-      restored = scoped.flush(true).catch((error: unknown) => error);
-      await stale.published;
-      removal.resume();
-      await removed;
-      expect(scoped.getCommittedRequestState(requestId, generation)?.replyMessageId ?? null).toBeNull();
-      stale.resume();
-      expect(await restored).toMatchObject({ message: 'restoration failed after rename' });
-      expect(scoped.getCommittedRequestState(requestId, generation)?.replyMessageId ?? null).toBeNull();
-      SequentialJsonWriter['publications'].delete(join(dir, 'messages.json'));
-      const restarted = reopenStore(dir);
-      try {
-        expect(restarted.getCommittedRequestState(requestId, generation)?.replyMessageId ?? null).toBeNull();
-      } finally {
-        await restarted.onModuleDestroy();
-      }
-    } finally {
-      removal.resume();
-      stale.resume();
-      await Promise.all([removed, restored]);
-      removal.restore();
-      stale.restore();
-    }
-  } finally {
-    await replacing?.onModuleDestroy();
-    await scoped.onModuleDestroy();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+    expect(reopened.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
+  } finally { await reopened.onModuleDestroy(); }
+  store.all().splice(store.all().indexOf(reply), 1);
+  expect(store.getById(reply.id)).toBe(reply);
+  expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBeNull();
+}));
 
-test.each(['post-rename rejection', 'directory sync failure'])(
-  '%s leaves the association unavailable after process-local state is lost', async (failure) => {
-    const dir = mkdtempSync(join(tmpdir(), 'msg-checkpoint-failure-'));
-    const filename = join(dir, 'messages.json');
-    const store = reopenStore(dir);
-    try {
-      const { generation, reply, settle } = await admit(store);
-      let settlement: Promise<unknown>;
-      if (failure === 'post-rename rejection') {
-        const writing = pausePublication(store, new Error(failure));
-        settlement = settle().catch((error: unknown) => error);
-        await writing.published;
-        writing.resume();
-        await settlement;
-        writing.restore();
-      } else {
-        const open = fsPromises.open;
-        const directory = spyOn(fsPromises, 'open').mockImplementation(async (path, flags, mode) => {
-          const handle = await open(path, flags, mode);
-          if (path === dir) spyOn(handle, 'sync').mockRejectedValueOnce(new Error(failure));
-          return handle;
-        });
-        try {
-          settlement = settle().catch((error: unknown) => error);
-          await settlement;
-        } finally {
-          directory.mockRestore();
-        }
-      }
-      expect(JSON.parse(readFileSync(filename, 'utf8'))[0].apiRequest.replyMessageId).toBe(reply.id);
-      SequentialJsonWriter['publications'].delete(filename);
-      const restarted = reopenStore(dir);
-      try {
-        expect(restarted.getCommittedRequestState(requestId, generation)).toBeUndefined();
-        expect(await settlement).toMatchObject({ message: failure });
-      } finally {
-        await restarted.onModuleDestroy();
-      }
-    } finally {
-      await store.onModuleDestroy();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
-
-test('ordinary flushes do not capture history before or after an identified settlement', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'msg-ordinary-flush-'));
+test('a sequential stale ordinary rewrite with failed directory sync cannot reuse a reply proof', () => withStore(async (store, dir) => {
+  const { generation, reply, settle } = await admit(store);
+  await settle();
+  expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
   const filename = join(dir, 'messages.json');
-  const store = reopenStore(dir);
-  const read = spyOn(fsPromises, 'readFile');
-  const capturedHistory = () => read.mock.calls.some(([path]) => path === filename);
+  const certified = fs.readFileSync(filename, 'utf8');
+  const other = openStore(dir);
   try {
-    store.add('user', 'ordinary user');
-    store.add('assistant', 'ordinary reply');
-    await store.flush(true);
-    expect(capturedHistory()).toBe(false);
+    other.hydrate(other.all().filter(message => message.id !== reply.id));
+    await other.flush(true);
+    const removedHistory = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    expect(removedHistory.some((message: { id: string }) => message.id === reply.id)).toBe(false);
+    const open = asyncFs.open;
+    const fault = spyOn(asyncFs, 'open').mockImplementation(async (path, flags, mode) => {
+      const handle = await open(path, flags, mode);
+      if (path === dir) spyOn(handle, 'sync').mockRejectedValueOnce(new Error('ordinary directory sync failed'));
+      return handle;
+    });
+    try {
+      store.hydrate(store.all());
+      await store.flush(true);
+    } finally { fault.mockRestore(); }
+    expect(fs.readFileSync(filename, 'utf8')).toBe(certified);
+    expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId ?? null).toBeNull();
+    forgetProcessLatch(dir);
+    const reopened = openStore(dir);
+    try {
+      expect(reopened.all().find(message => message.id === reply.id)?.replyRequestId).toBe(requestId);
+      expect(reopened.getCommittedRequestState(requestId, generation)?.replyMessageId ?? null).toBeNull();
+    } finally { await reopened.onModuleDestroy(); }
+  } finally { await other.onModuleDestroy(); }
+}));
 
-    const { settle } = await admit(store);
-    await settle();
-    expect(capturedHistory()).toBe(true);
-    read.mockClear();
+test('a guard open failure aborts before terminal mutation or history publication', () => withStore(async (store, dir) => {
+  const { generation, settle } = await admit(store);
+  const history = join(dir, 'messages.json');
+  const before = fs.readFileSync(history, 'utf8');
+  const open = fs.openSync;
+  const fault = spyOn(fs, 'openSync').mockImplementation((path, flags, mode) => {
+    if (typeof path === 'string' && path.startsWith(join(dir, 'message-store-generation.json.'))) {
+      throw new Error('guard open failed');
+    }
+    return open(path, flags, mode);
+  });
+  try {
+    await expect(settle()).rejects.toThrow('guard open failed');
+    expect(store.getById(requestId)?.apiRequest?.state).toBe('running');
+    expect(fs.readFileSync(history, 'utf8')).toBe(before);
+    expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();
+  } finally { fault.mockRestore(); }
+}));
 
-    store.add('user', 'next ordinary user');
-    store.add('assistant', 'next ordinary reply');
-    await store.flush(true);
-    expect(capturedHistory()).toBe(false);
+test('a strict history directory-sync failure remains unavailable after reload', () => withStore(async (store, dir) => {
+  const { generation, settle } = await admit(store);
+  const write = store['writeDurably'].bind(store);
+  const fault = spyOn(store as unknown as { writeDurably(path: string, value: string, identify?: boolean): string | undefined }, 'writeDurably')
+    .mockImplementation((path, value, identify) => {
+      if (!identify) return write(path, value, identify);
+      const open = fs.openSync;
+      const directory = spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+        if (target === dir) throw new Error('cannot sync history directory');
+        return open(target, flags, mode);
+      });
+      try { return write(path, value, identify); }
+      finally { directory.mockRestore(); }
+    });
+  try { await expect(settle()).rejects.toThrow('cannot sync history directory'); }
+  finally { fault.mockRestore(); }
+  expect(fs.readFileSync(join(dir, 'messages.json'), 'utf8')).toContain('"state": "completed"');
+  expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();
+  forgetProcessLatch(dir);
+  const reopened = openStore(dir);
+  try { expect(reopened.getCommittedRequestState(requestId, generation)).toBeUndefined(); }
+  finally { await reopened.onModuleDestroy(); }
+}));
+
+test('an isolated settlement leaves the prior state readable before history is replaced', () => withStore(async (store, dir) => {
+  const { generation, reply, settle } = await admit(store);
+  const published = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const readFile = asyncFs.readFile;
+  const capture = spyOn(asyncFs, 'readFile').mockImplementation(async (path, options) => {
+    if (path === join(dir, 'messages.json')) {
+      published.resolve();
+      await resume.promise;
+    }
+    return readFile(path, options as BufferEncoding);
+  });
+  const settlement = settle();
+  try {
+    const running = { requestId, executionState: 'running', replyMessageId: null };
+    expect(store.getCommittedRequestState(requestId, generation)).toEqual(running);
+    if (await Promise.race([published.promise.then(() => true), settlement.then(() => false)])) {
+      expect(store.getCommittedRequestState(requestId, generation)).toEqual(running);
+    }
   } finally {
-    read.mockRestore();
-    await store.onModuleDestroy();
-    rmSync(dir, { recursive: true, force: true });
+    resume.resolve();
+    await settlement;
+    capture.mockRestore();
   }
-});
+  expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
+}));
 
-test.each(['tombstoned', 'recreated'])(
-  'a %s directory cannot replay a retained delivery', async (condition) => {
-    const root = mkdtempSync(join(tmpdir(), 'msg-directory-scope-'));
+test('ordinary overlapping flushes perform exactly the original atomic file operations', () => withStore(async (store, dir) => {
+  const { settle } = await admit(store);
+  await settle();
+  const other = openStore(dir);
+  const firstRenamed = Promise.withResolvers<void>();
+  const resumeFirst = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const open = asyncFs.open;
+  const rename = asyncFs.rename;
+  const openSpy = spyOn(asyncFs, 'open').mockImplementation(async (path, flags, mode) => {
+    calls.push(`open ${flags}`);
+    const handle = await open(path, flags, mode);
+    const writeFile = handle.writeFile.bind(handle);
+    const sync = handle.sync.bind(handle);
+    const close = handle.close.bind(handle);
+    spyOn(handle, 'writeFile').mockImplementation((...args) => { calls.push('write'); return writeFile(...args); });
+    spyOn(handle, 'sync').mockImplementation(() => { calls.push(`sync ${flags}`); return sync(); });
+    spyOn(handle, 'close').mockImplementation(() => { calls.push(`close ${flags}`); return close(); });
+    return handle;
+  });
+  let first = true;
+  const renameSpy = spyOn(asyncFs, 'rename').mockImplementation(async (source, destination) => {
+    calls.push('rename');
+    await rename(source, destination);
+    if (first) {
+      first = false;
+      firstRenamed.resolve();
+      await resumeFirst.promise;
+    }
+  });
+  const asyncRead = spyOn(asyncFs, 'readFile');
+  const syncRead = spyOn(fs, 'readFileSync');
+  const syncOpen = spyOn(fs, 'openSync');
+  const syncStat = spyOn(fs, 'statSync');
+  store.add('user', 'ordinary first');
+  const writing = store.flush(true);
+  try {
+    await firstRenamed.promise;
+    other.add('user', 'ordinary second');
+    await other.flush(true);
+    resumeFirst.resolve();
+    await writing;
+    expect(calls).toEqual([
+      'open wx', 'write', 'sync wx', 'close wx', 'rename',
+      'open wx', 'write', 'sync wx', 'close wx', 'rename', 'open r', 'sync r', 'close r',
+      'open r', 'sync r', 'close r',
+    ]);
+    for (const spy of [asyncRead, syncRead, syncOpen, syncStat]) expect(spy).not.toHaveBeenCalled();
+  } finally {
+    resumeFirst.resolve();
+    await writing;
+    for (const spy of [openSpy, renameSpy, asyncRead, syncRead, syncOpen, syncStat]) spy.mockRestore();
+    await other.onModuleDestroy();
+  }
+}));
+
+test.each(['tombstone', 'directory replacement', 'delivery invalidation'])(
+  '%s refuses a linked receipt even when the old history bytes remain', async (condition) => {
+    const root = fs.mkdtempSync(join(tmpdir(), 'msg-scope-'));
     const parent = join(root, 'conversations');
     const dir = join(parent, 'project');
-    mkdirSync(dir, { recursive: true });
-    const original = reopenStore(dir);
+    fs.mkdirSync(dir, { recursive: true });
+    const store = openStore(dir);
     try {
-      const { generation, reply, settle } = await admit(original);
+      const { generation, reply, settle } = await admit(store);
       await settle();
-      expect(original.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
-      if (condition === 'tombstoned') {
-        writeFileSync(join(parent, 'tombstones.json'), JSON.stringify([
-          { id: 'project', dir, tombstonedAt: new Date().toISOString() },
-        ]));
-      } else {
+      expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId).toBe(reply.id);
+      if (condition === 'tombstone') {
+        fs.writeFileSync(join(parent, 'tombstones.json'), JSON.stringify([{ id: 'project', dir, tombstonedAt: 'now' }]));
+      } else if (condition === 'directory replacement') {
         const retired = join(parent, 'retired');
-        renameSync(dir, retired);
-        mkdirSync(dir);
-        for (const filename of ['message-store-generation.json', 'messages.json']) {
-          copyFileSync(join(retired, filename), join(dir, filename));
-        }
+        fs.renameSync(dir, retired);
+        fs.mkdirSync(dir);
+        for (const name of ['message-store-generation.json', 'messages.json']) fs.copyFileSync(join(retired, name), join(dir, name));
+      } else {
+        store.invalidateDeliveryGeneration();
       }
-      const replacement = reopenStore(dir);
+      const reused = openStore(dir);
       try {
-        expect(replacement.matchesGeneration(generation)).toBe(true);
-        expect(replacement.getById(reply.id)).toBeDefined();
-        expect(replacement.getCommittedRequestState(requestId, generation)).toBeUndefined();
-      } finally {
-        await replacement.onModuleDestroy();
-      }
+        expect(reused.all().find(message => message.id === reply.id)?.replyRequestId).toBe(requestId);
+        expect(reused.getCommittedRequestState(requestId, generation)).toBeUndefined();
+      } finally { await reused.onModuleDestroy(); }
     } finally {
-      await original.onModuleDestroy();
-      rmSync(root, { recursive: true, force: true });
+      await store.onModuleDestroy();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   },
 );
+
+test('a settlement cannot link an assistant row with a different public owner', () => withStore(async store => {
+  const { generation, reply, settle } = await admit(store);
+  reply.replyRequestId = 'c1111111-1111-4111-8111-111111111111';
+  await settle();
+  expect(store.getCommittedRequestState(requestId, generation)).toEqual({
+    requestId, executionState: 'completed', replyMessageId: null,
+  });
+}));

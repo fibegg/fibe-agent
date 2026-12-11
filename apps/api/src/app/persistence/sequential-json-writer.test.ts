@@ -101,73 +101,24 @@ describe('SequentialJsonWriter', () => {
     expect(JSON.parse(readFileSync(testFile, 'utf8'))).toEqual({ receipt: 'persisted' });
   });
 
-  test('keeps a replacement uncommitted through a paused and failed checkpoint', async () => {
-    let receipt = { state: 'running' };
-    const writer = new SequentialJsonWriter(testFile, () => receipt, undefined, 0, true);
-    const otherWriter = new SequentialJsonWriter(testFile, () => undefined, undefined, 0, true);
+  test('an identified checkpoint runs after an already queued ordinary write', async () => {
+    const writer = new SequentialJsonWriter(testFile, () => ({ state: 'running' }));
     writer.schedule();
-    await writer.flush(true);
-
-    const renamed = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    const writeAtomically = writer['writeAtomically'].bind(writer);
-    const write = spyOn(writer as unknown as { writeAtomically(data: string): Promise<void> }, 'writeAtomically')
-      .mockImplementationOnce(async (data) => {
-        await writeAtomically(data);
-        renamed.resolve();
-        await resume.promise;
-        throw new Error('checkpoint failed');
-      });
-    writer.scheduleCheckpoint(() => {
-      const previous = receipt;
-      receipt = { state: 'completed' };
-      return () => { receipt = previous; };
+    await writer.scheduleCheckpoint(() => {
+      expect(JSON.parse(readFileSync(testFile, 'utf8'))).toEqual({ state: 'running' });
     });
-    const failed = writer.flush(true).catch((error: unknown) => error);
-    try {
-      await renamed.promise;
-      expect(JSON.parse(readFileSync(testFile, 'utf8'))).toEqual({ state: 'completed' });
-      expect(JSON.parse(otherWriter.readCommittedContents()!)).toEqual({ state: 'running' });
-    } finally {
-      resume.resolve();
-      write.mockRestore();
-    }
-    expect(await failed).toMatchObject({ message: 'checkpoint failed' });
-    expect(receipt).toEqual({ state: 'running' });
-    expect(JSON.parse(writer.readCommittedContents()!)).toEqual({ state: 'running' });
-
-    writer.scheduleCheckpoint(() => {
-      receipt = { state: 'failed' };
-      return undefined;
-    });
-    await writer.flush(true);
-    expect(JSON.parse(otherWriter.readCommittedContents()!)).toEqual({ state: 'failed' });
   });
 
-  test('a queued snapshot cannot publish a failed checkpoint mutation', async () => {
-    const snapshot = { state: 'running' };
-    const writer = new SequentialJsonWriter(testFile, () => snapshot, undefined, 0, true);
+  test('a failed checkpoint rejects independently of a later successful ordinary write', async () => {
+    const writer = new SequentialJsonWriter(testFile, () => ({ state: 'running' }));
+    const failed = writer.scheduleCheckpoint(() => { throw new Error('checkpoint failed'); });
     writer.schedule();
-    await writer.flush(true);
-
-    const write = spyOn(writer as unknown as { writeAtomically(data: string): Promise<void> }, 'writeAtomically')
-      .mockRejectedValueOnce(new Error('checkpoint failed'));
-    try {
-      writer.scheduleCheckpoint(() => {
-        snapshot.state = 'completed';
-        return () => { snapshot.state = 'running'; };
-      });
-      const failed = writer.flush(true);
-      writer.schedule();
-      const results = await Promise.allSettled([failed, writer.flush(true)]);
-      expect(results).toEqual([
-        { status: 'rejected', reason: new Error('checkpoint failed') },
-        { status: 'fulfilled', value: undefined },
-      ]);
-      expect(JSON.parse(writer.readCommittedContents()!)).toEqual({ state: 'running' });
-    } finally {
-      write.mockRestore();
-    }
+    const results = await Promise.allSettled([failed, writer.flush(true)]);
+    expect(results).toEqual([
+      { status: 'rejected', reason: new Error('checkpoint failed') },
+      { status: 'fulfilled', value: undefined },
+    ]);
+    expect(JSON.parse(readFileSync(testFile, 'utf8'))).toEqual({ state: 'running' });
   });
 
   test('writes encrypted data when encryption key is provided', async () => {
