@@ -78,8 +78,9 @@ describe('ChatSettingsModal', () => {
         await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith(url));
         expect(apiRequest).toHaveBeenCalledWith('/data-privacy/export');
         expect(createObjectURL.mock.calls[0]?.[0]).toBe(blob);
-        expect(click.mock.contexts.at(-1)?.href).toBe(url);
-        expect(click.mock.contexts.at(-1)?.download).toBe('fibe_agent_data_export.json');
+        const download = click.mock.contexts.at(-1) as HTMLAnchorElement | undefined;
+        expect(download?.href).toBe(url);
+        expect(download?.download).toBe('fibe_agent_data_export.json');
         expect(container.textContent).toBe(visibleText);
         expect(screen.queryByRole('alert')).toBeNull();
       }
