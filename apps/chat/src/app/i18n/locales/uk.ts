@@ -153,6 +153,7 @@ export const uk: Record<TranslationKey, string> = {
   'conversation.shareLink': 'Поділитися посиланням',
   'conversation.rename': 'Перейменувати',
   'conversation.delete': 'Видалити',
+  'conversation.deleteFailed': 'Не вдалося видалити розмову. Спробуйте ще раз.',
   'conversation.expand': 'Розгорнути розмови',
   'conversation.collapse': 'Згорнути розмови',
   'conversation.justNow': 'щойно',

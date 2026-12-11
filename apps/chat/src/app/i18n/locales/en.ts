@@ -151,6 +151,7 @@ export const en = {
   'conversation.shareLink': 'Share link',
   'conversation.rename': 'Rename',
   'conversation.delete': 'Delete',
+  'conversation.deleteFailed': 'Could not delete the conversation. Please try again.',
   'conversation.expand': 'Expand conversations',
   'conversation.collapse': 'Collapse conversations',
   'conversation.justNow': 'just now',

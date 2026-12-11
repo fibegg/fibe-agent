@@ -27,7 +27,7 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, title: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string) => void | Promise<void>;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
@@ -221,6 +221,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 }: ConversationSidebarProps) {
   const t = useT();
   const [searchQuery, setSearchQuery] = useState('');
+  const [deleteFailed, setDeleteFailed] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const toggleLabel = collapsed
     ? t('conversation.expand')
@@ -231,6 +232,15 @@ export const ConversationSidebar = memo(function ConversationSidebar({
         c.title.toLowerCase().includes(searchQuery.toLowerCase()),
       )
     : conversations;
+
+  const handleDelete = async (id: string) => {
+    setDeleteFailed(false);
+    try {
+      await onDelete(id);
+    } catch {
+      setDeleteFailed(true);
+    }
+  };
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -300,6 +310,12 @@ export const ConversationSidebar = memo(function ConversationSidebar({
             </div>
           )}
 
+          {deleteFailed && (
+            <p role="alert" className="px-2 pt-2 text-sm text-destructive">
+              {t('conversation.deleteFailed')}
+            </p>
+          )}
+
           {/* List */}
           <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-0.5">
             {loading ? (
@@ -344,7 +360,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   isActive={conv.id === activeId}
                   onSelect={() => onSelect(conv.id)}
                   onRename={(title) => onRename(conv.id, title)}
-                  onDelete={() => onDelete(conv.id)}
+                  onDelete={() => handleDelete(conv.id)}
                 />
               ))
             )}

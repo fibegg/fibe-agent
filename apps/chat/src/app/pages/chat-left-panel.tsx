@@ -50,7 +50,7 @@ interface ChatLeftPanelProps {
   onConversationSelect?: (id: string) => void;
   onConversationCreate?: () => void;
   onConversationRename?: (id: string, title: string) => void;
-  onConversationDelete?: (id: string) => void;
+  onConversationDelete?: (id: string) => void | Promise<void>;
   conversationsCollapsed?: boolean;
   onConversationsCollapsedChange?: (collapsed: boolean) => void;
 }

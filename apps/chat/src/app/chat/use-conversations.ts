@@ -199,7 +199,10 @@ export function useConversations(): UseConversationsResult {
 
   const remove = useCallback(
     async (id: string): Promise<void> => {
-      await apiRequest(`/api/conversations/${id}`, { method: 'DELETE' });
+      const res = await apiRequest(`/api/conversations/${id}`, { method: 'DELETE' });
+      const result = res.ok ? ((await res.json()) as { ok: boolean } | null) : null;
+      if (result?.ok !== true) throw new Error('Delete request failed');
+
       autoTitledRef.current.delete(id);
       if (id === activeIdRef.current) {
         applyActiveConversation(DEFAULT_CONVERSATION_ID);
