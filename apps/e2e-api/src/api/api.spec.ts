@@ -1,18 +1,8 @@
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { waitForPortOpen, killPort } from '@nx/node/utils';
-import { API_BASE_URL, host } from '../support/test-setup';
+import { API_BASE_URL } from '../support/test-setup';
 
-const port = process.env.PORT ? Number(process.env.PORT) : 3000;
 const password = 'e2e-agent-pass';
-
-beforeAll(async () => {
-  await waitForPortOpen(port, { host });
-});
-
-afterAll(async () => {
-  await killPort(port);
-});
 
 async function api(path: string, init?: RequestInit): Promise<Response> {
   return fetch(`${API_BASE_URL}${path}`, init);
@@ -113,6 +103,7 @@ describe('API e2e', () => {
     const res = await api('/api/runtime-config');
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
+      requestReplyLink: true,
       userAvatarUrl: 'https://example.test/user.png',
       assistantAvatarBase64: 'data:image/png;base64,ZmliZQ==',
       agentProvider: 'mock',

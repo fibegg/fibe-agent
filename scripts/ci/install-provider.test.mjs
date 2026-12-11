@@ -57,7 +57,9 @@ test('Fibe CLI resolved release inputs are required by both runtime recipes and 
   for (const filename of ['build-provider.mjs', 'build-common.mjs']) {
     const source = readFileSync(new URL(filename, import.meta.url), 'utf8');
     assert.ok(source.includes('FIBE_CLI_VERSION=${fibeCliVersion}'));
-    assert.ok(source.indexOf('await resolveCliBuild()') < source.indexOf('await cacheFromArgsForExistingRefs'));
+    const cliResolution = filename === 'build-common.mjs' ? 'await resolveCliBuild()' : 'await resolvedCliBuild()';
+    assert.ok(source.includes(cliResolution));
+    assert.ok(source.indexOf(cliResolution) < source.indexOf('await cacheFromArgsForExistingRefs'));
     assert.ok(source.includes('gg.fibe.cli.version=${fibeCliVersion}'));
   }
 });

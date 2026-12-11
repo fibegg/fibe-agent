@@ -1,8 +1,4 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { run } from './lib.mjs';
-
-const geminiBin = 'tests/bin/gemini';
 
 // CI services have separate writable layers: ci-setup's apt packages are not
 // available in this container. Keep the real installer parsers/checksum tools.
@@ -21,12 +17,6 @@ await run('node', ['--test', 'scripts/ci/notify.test.mjs', 'scripts/ci/install-p
 console.log('--> Running unit tests');
 await run('bun', ['run', 'test']);
 
-console.log('--> Running Integration tests');
-if (existsSync(geminiBin)) {
-  const content = await readFile(geminiBin, 'utf8');
-  await writeFile(geminiBin, content.replace(/\r/g, ''));
-  await chmod(geminiBin, 0o755);
-  await run('bun', ['run', 'test:integration']);
-} else {
-  console.log('--> No Integration tests found!');
-}
+console.log('--> Checking the production entrypoint and reply-link API');
+await run('sh', ['scripts/ci/entrypoint-config.test.sh']);
+await run('node', ['scripts/ci/api-e2e.mjs']);

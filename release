@@ -84,6 +84,13 @@ if [ -z "$current_branch" ]; then
   exit 1
 fi
 
+if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+  echo "ERROR: Release requires a clean source checkout." >&2
+  exit 1
+fi
+export FIBE_RELEASE_SHA="$(git rev-parse HEAD)"
+export FIBE_RELEASE_CREATED="$(git show -s --format=%cI "$FIBE_RELEASE_SHA")"
+export FIBE_RELEASE_EPOCH="$(git show -s --format=%ct "$FIBE_RELEASE_SHA")"
 export FIBE_BRANCH="$current_branch"
 echo "Using FIBE_BRANCH=$FIBE_BRANCH"
 
@@ -177,4 +184,18 @@ if [ "$CI_FORCE_RECREATE" = "true" ]; then
   compose_up_args+=(--force-recreate)
 fi
 
-docker compose -f ci.yml -p fibe-agent-ci-$FIBE_BRANCH "${compose_up_args[@]}"
+release_snapshot="$(mktemp -d "${TMPDIR:-/tmp}/fibe-release.XXXXXX")"
+trap 'rm -rf -- "$release_snapshot"' EXIT
+export FIBE_RELEASE_ARCHIVE="$release_snapshot/source.tar"
+mkdir "$release_snapshot/workspace"
+git archive --format=tar "$FIBE_RELEASE_SHA" > "$FIBE_RELEASE_ARCHIVE"
+tar -xf "$FIBE_RELEASE_ARCHIVE" -C "$release_snapshot/workspace"
+if [ "${FIBE_CANDIDATE_BUILD:-0}" = "1" ]; then
+  candidate_binary="${FIBE_CLI_BINARY_PATH:?Candidate CLI binary path is required}"
+  case "$candidate_binary" in /*) ;; *) candidate_binary="$PWD/$candidate_binary" ;; esac
+  cp "$candidate_binary" "$release_snapshot/candidate-fibe"
+  export FIBE_RELEASE_CANDIDATE="$release_snapshot/candidate-fibe"
+  export FIBE_CLI_BINARY_PATH=/release/candidate-fibe
+fi
+docker compose --project-directory "$release_snapshot/workspace" -f "$release_snapshot/workspace/ci.yml" \
+  -p "fibe-agent-ci-$FIBE_BRANCH" "${compose_up_args[@]}"

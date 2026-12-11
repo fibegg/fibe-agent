@@ -33,6 +33,9 @@ x-env-build: &env-build
   FIBE_BRANCH:
   FIBE_REPOSITORY_OWNER:
   FIBE_REPOSITORY_URL:
+  FIBE_RELEASE_SHA:
+  FIBE_RELEASE_CREATED:
+  FIBE_RELEASE_EPOCH:
   GH_USERNAME:
   GH_TOKEN:
   FIBE_CLI_VERSION:
@@ -67,6 +70,8 @@ x-common-build: &common-build
   working_dir: /app
   volumes:
     - ./:/app
+    - ${FIBE_RELEASE_ARCHIVE:-./.dockerignore}:/release/source.tar:ro
+    - ${FIBE_RELEASE_CANDIDATE:-./.dockerignore}:/release/candidate-fibe:ro
     - /var/run/docker.sock:/var/run/docker.sock
     - buildx-state:/root/.docker/buildx
     - ci-results:/results
@@ -142,7 +147,7 @@ services:
     environment:
       <<: *env-bun
       CI_STEP_NAME: ci-test
-      CI_REQUIRED_STEPS: ci-setup
+      CI_REQUIRED_STEPS: ci-lint
     command: ["node", "/app/scripts/ci/ci-step.mjs", "node", "/app/scripts/ci/test.mjs"]
 
   ci-scan:
@@ -177,7 +182,7 @@ services:
       CI_STEP_NAME: ci-build-common
       CI_REQUIRED_STEPS: "ci-lint ci-test ci-scan"
     command:
-      - apk add --no-cache nodejs >/dev/null 2>&1 && exec node /app/scripts/ci/ci-step.mjs node /app/scripts/ci/build-common.mjs
+      - apk add --no-cache nodejs git >/dev/null 2>&1 && exec node /app/scripts/ci/ci-step.mjs node /app/scripts/ci/build-common.mjs
 
   ci-build-gemini:
     <<: *provider-build-step
@@ -233,6 +238,19 @@ services:
       PROVIDER: cursor
       TAG_NAME: cursor
 
+  ci-promote-release:
+    <<: *build-ci-step
+    labels: *source-labels
+    depends_on:
+      ci-setup:
+        condition: service_healthy
+    environment:
+      <<: *env-build
+      CI_STEP_NAME: ci-promote-release
+      CI_REQUIRED_STEPS: "ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-cursor"
+    command:
+      - apk add --no-cache nodejs git >/dev/null 2>&1 && exec node /app/scripts/ci/ci-step.mjs node /app/scripts/ci/promote-release.mjs
+
   ci-results-notify:
     image: node:24-slim
     working_dir: /app
@@ -250,7 +268,7 @@ services:
       DPASTE_TOKEN:
       FIBE_BRANCH:
       FIBE_REPOSITORY_LABEL:
-      CI_EXPECTED_STEPS: "ci-setup ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-cursor"
+      CI_EXPECTED_STEPS: "ci-setup ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-cursor ci-promote-release"
       CI_RESULTS_WAIT_TIMEOUT_MS:
       CI_RESULTS_WAIT_INTERVAL_MS:
     restart: 'no'

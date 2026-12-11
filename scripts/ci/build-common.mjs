@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises';
+import { buildContext, cliBuildPath, sourceRevision } from './release-context.mjs';
 import { resolveCliBuild, stageCandidateCli, cliBuildArgs, cliImageLabels } from './cli-build.mjs';
 import {
   cacheFromArgsForExistingRefs,
@@ -11,8 +13,11 @@ import {
   setupGhcrImageContext,
 } from './lib.mjs';
 
+const directory = await buildContext();
+const agentSha = await sourceRevision();
 const cliBuild = await resolveCliBuild();
-stageCandidateCli(cliBuild);
+stageCandidateCli(cliBuild, directory);
+await writeFile(cliBuildPath, JSON.stringify({ agentSha, cliBuild }));
 const fibeCliVersion = cliBuild.version;
 console.log(`--> Resolved Fibe CLI ${cliBuild.candidate ? 'candidate' : 'release'}: ${fibeCliVersion}`);
 
@@ -73,7 +78,7 @@ async function warmRuntimeBaseCache() {
   await run('docker', [
     'buildx',
     'build',
-    '.',
+    directory,
     '--builder',
     context.builderName,
     '--progress',
@@ -107,7 +112,7 @@ async function warmBuilderCache() {
   await run('docker', [
     'buildx',
     'build',
-    '.',
+    directory,
     '--builder',
     context.builderName,
     '--progress',
