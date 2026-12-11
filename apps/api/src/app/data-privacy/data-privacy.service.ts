@@ -19,8 +19,9 @@ export class DataPrivacyService {
   ) {}
 
   exportData(): Record<string, unknown> {
+    const messages = this.messageStore.all();
     return {
-      messages: this.messageStore.all().map(toPublicMessage),
+      messages: this.messageStore.hasAttributionMetadata() ? messages.map(toPublicMessage) : messages,
       activities: this.activityStore.all(),
       model: this.modelStore.get(),
       effort: this.effortStore.get(),

@@ -1203,6 +1203,8 @@ describe('OrchestratorService', () => {
 
   test('ordinary steering queues behind a structured turn and later ordinary turns do not inherit its schema', async () => {
     const { orch, ctx } = await createOrchestrator();
+    const getReplyOwner = spyOn(orch['queuedReplies'], 'get');
+    const deleteReplyOwner = spyOn(orch['queuedReplies'], 'delete');
     ctx.isAuthenticated = true;
     ctx.isProcessing = true;
     ctx.activeResponseFormat = responseFormat;
@@ -1216,6 +1218,8 @@ describe('OrchestratorService', () => {
     });
     ctx.isProcessing = false;
     await (orch as unknown as { drainQueuedTurns(ctx: SessionContext): Promise<void> }).drainQueuedTurns(ctx);
+    expect(getReplyOwner).not.toHaveBeenCalled();
+    expect(deleteReplyOwner).not.toHaveBeenCalled();
   });
 
   test('handleClientConnected sends auth_status, activity_snapshot, and agent_mode_updated', async () => {

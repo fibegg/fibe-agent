@@ -70,7 +70,12 @@ export type PublicMessage = Omit<StoredMessage, 'replyRequestId' | 'apiRequest'>
   requestId?: string;
 };
 
+function hasAttribution(message: StoredMessage): boolean {
+  return !!message.apiRequest || 'replyRequestId' in message;
+}
+
 export function toPublicMessage(message: StoredMessage): PublicMessage {
+  if (!hasAttribution(message)) return message;
   const { replyRequestId, ...result } = message;
   if (result.apiRequest) {
     const { replyMessageId: _replyMessageId, replyCommitEpoch: _replyCommitEpoch, replyPublication: _replyPublication, ...apiRequest } = result.apiRequest;
@@ -112,6 +117,7 @@ export class MessageStoreService implements OnModuleDestroy {
   private readonly generationPath: string;
   private readonly jsonWriter: SequentialJsonWriter;
   private corruptHistory = false;
+  private containsAttribution = false;
 
   constructor(private readonly config: ConfigService) {
     const dir = this.config.getConversationDataDir();
@@ -136,6 +142,7 @@ export class MessageStoreService implements OnModuleDestroy {
         this.rebuildIndex();
       } catch (err) {
         this.messages = [];
+        this.containsAttribution = false;
         this.corruptHistory = true;
         console.error('Failed to parse messages.json:', err);
       }
@@ -144,6 +151,10 @@ export class MessageStoreService implements OnModuleDestroy {
 
   all(): StoredMessage[] {
     return this.messages;
+  }
+
+  hasAttributionMetadata(): boolean {
+    return this.containsAttribution;
   }
 
   /** O(1) count without building a new array. */
@@ -222,6 +233,7 @@ export class MessageStoreService implements OnModuleDestroy {
       if (existing) {
         this.messages = [];
         this.indexById.clear();
+        this.containsAttribution = false;
       }
       const history = JSON.stringify(this.messages);
       this.writeDurably(this.storePath, this.config.getEncryptionKey() ? encryptData(history, this.config.getEncryptionKey()) : history);
@@ -365,12 +377,18 @@ export class MessageStoreService implements OnModuleDestroy {
     };
     if (structuredOutput !== undefined) msg.structuredOutput = structuredOutput;
     if (attachments?.length) msg.attachments = attachments;
-    if (request) msg.apiRequest = request.metadata;
+    if (request) {
+      msg.apiRequest = request.metadata;
+      this.containsAttribution = true;
+    }
     if (imageUrls?.length) msg.imageUrls = imageUrls;
     if (model) msg.model = model;
     if (attachmentFilenames?.length)
       msg.attachmentFilenames = attachmentFilenames;
-    if (role === 'assistant' && replyRequestId) msg.replyRequestId = replyRequestId;
+    if (role === 'assistant' && replyRequestId) {
+      msg.replyRequestId = replyRequestId;
+      this.containsAttribution = true;
+    }
 
     this.messages.push(msg);
     this.indexById.set(msg.id, msg);
@@ -394,6 +412,7 @@ export class MessageStoreService implements OnModuleDestroy {
     if (rotateGeneration && msg.apiRequest) this.invalidateDeliveryGeneration();
     this.indexById.delete(id);
     this.messages = this.messages.filter((m) => m.id !== id);
+    if (hasAttribution(msg)) this.containsAttribution = this.messages.some(hasAttribution);
     this.jsonWriter.schedule();
     return true;
   }
@@ -403,6 +422,7 @@ export class MessageStoreService implements OnModuleDestroy {
     this.corruptHistory = false;
     this.messages = [];
     this.indexById.clear();
+    this.containsAttribution = false;
     this.jsonWriter.schedule();
   }
 
@@ -427,6 +447,7 @@ export class MessageStoreService implements OnModuleDestroy {
     }
     this.messages = [];
     this.indexById.clear();
+    this.containsAttribution = false;
     this.jsonWriter.schedule();
   }
 
@@ -588,8 +609,10 @@ export class MessageStoreService implements OnModuleDestroy {
 
   private rebuildIndex(): void {
     this.indexById.clear();
+    this.containsAttribution = false;
     for (const msg of this.messages) {
       this.indexById.set(msg.id, msg);
+      if (!this.containsAttribution && hasAttribution(msg)) this.containsAttribution = true;
     }
   }
 }

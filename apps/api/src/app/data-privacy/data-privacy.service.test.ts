@@ -38,6 +38,7 @@ describe('DataPrivacyService', () => {
     };
     mockMessageStore = {
       all: vi.fn().mockReturnValue(history),
+      hasAttributionMetadata: vi.fn().mockReturnValue(true),
       clear: vi.fn(),
     };
     mockActivityStore = {
@@ -70,6 +71,14 @@ describe('DataPrivacyService', () => {
     expect(data.effort).toBe('high');
     expect(data.agent_id).toBe('test-conv-id');
     expect(data.exported_at).toBeDefined();
+  });
+
+  test('exportData returns the original array for plain history', () => {
+    const plainHistory = [legacy, linked];
+    const store = mockMessageStore as { all: ReturnType<typeof vi.fn>; hasAttributionMetadata: ReturnType<typeof vi.fn> };
+    store.all.mockReturnValue(plainHistory);
+    store.hasAttributionMetadata.mockReturnValue(false);
+    expect(service.exportData().messages).toBe(plainHistory);
   });
 
   test('deleteData clears stores and removes directory', () => {

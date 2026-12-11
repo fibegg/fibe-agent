@@ -340,8 +340,27 @@ describe('MessageStoreService', () => {
       await store.flushRequestAdmission(generation);
       const reopened = makeService();
       expectState(reopened, request.id, generation, 'completed');
-      expect(toPublicMessage(reopened.getById(legacy.id)!)).toEqual(legacy);
+      const plain = reopened.getById(legacy.id)!;
+      expect(toPublicMessage(plain)).toBe(plain);
     });
+  });
+
+  test('tracks export attribution through add, reopen, removal and hydration', async () => {
+    const store = makeService();
+    const plain = store.add('assistant', 'plain history');
+    expect(store.hasAttributionMetadata()).toBe(false);
+    const reply = store.add('assistant', 'attributed history', undefined, undefined, undefined, undefined, undefined, undefined, randomUUID());
+    expect(store.hasAttributionMetadata()).toBe(true);
+    await store.flush();
+
+    const reopened = makeService();
+    expect(reopened.hasAttributionMetadata()).toBe(true);
+    reopened.removeById(reply.id);
+    expect(reopened.hasAttributionMetadata()).toBe(false);
+    reopened.hydrate([plain, reply]);
+    expect(reopened.hasAttributionMetadata()).toBe(true);
+    reopened.hydrate([plain]);
+    expect(reopened.hasAttributionMetadata()).toBe(false);
   });
 
   test('attachment metadata survives history reload without synthesizing metadata for legacy records', async () => {

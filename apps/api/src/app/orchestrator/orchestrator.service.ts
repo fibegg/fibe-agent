@@ -946,9 +946,9 @@ export class OrchestratorService implements OnModuleInit {
         ctx.strategy.steerAgent &&
         (!(turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename) || ctx.strategy.supportsSteerContent)
       ) {
-        const reply = this.queuedReplies.get(turn);
-        if (reply) reply.promoting = true;
         if (this.stores(ctx).messageStore.getById(turn.messageId)?.apiRequest) {
+          const reply = this.queuedReplies.get(turn);
+          if (reply) reply.promoting = true;
           await this.stores(ctx).messageStore.updateRequestState(turn.messageId, 'running');
           this.stores(ctx).messageStore.assertRequestGeneration(turn.messageId);
         }
@@ -1269,7 +1269,7 @@ export class OrchestratorService implements OnModuleInit {
     this.sessionRegistry.broadcastToConversation(
       ctx.conversationId,
       WS_EVENT.MESSAGE,
-      toPublicMessage(userMessage),
+      admission ? toPublicMessage(userMessage) : userMessage,
     );
     this.conversationManager.touch(ctx.conversationId);
     return {
@@ -1883,8 +1883,6 @@ export class OrchestratorService implements OnModuleInit {
   private async drainQueuedTurns(ctx: SessionContext): Promise<void> {
     while (!ctx.isProcessing && ctx.queuedTurns.length > 0) {
       const next = ctx.queuedTurns.shift() as QueuedAgentTurn;
-      const reply = this.queuedReplies.get(next);
-      this.queuedReplies.delete(next);
       ctx.isProcessing = true;
       ctx.activeResponseFormat = next.responseFormat;
       this.emitQueueUpdate(ctx);
@@ -1892,13 +1890,16 @@ export class OrchestratorService implements OnModuleInit {
         count: this.sessionRegistry.size,
         anyProcessing: true,
       });
+      const request = this.stores(ctx).messageStore.getById(next.messageId)?.apiRequest;
+      const reply = request ? this.queuedReplies.get(next) : undefined;
+      if (reply) this.queuedReplies.delete(next);
       await this.runAgentResponse(
         ctx,
         next.text,
         next.imageUrls,
         next.audioFilename,
         next.attachmentFilenames,
-        this.stores(ctx).messageStore.getById(next.messageId)?.apiRequest ? next.messageId : undefined,
+        request ? next.messageId : undefined,
         next.responseFormat,
         reply?.promoting ? undefined : reply?.owner,
       );
