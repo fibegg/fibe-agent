@@ -102,14 +102,13 @@ test.each(['live', 'reopened'])('an identified turn gets a fresh reply proof aft
     const generation = runtime.messageStore.deliveryGeneration();
     await runtime.send(firstRequest, generation, 'identified first');
     await runtime.sendWeb('web');
+    const firstWithoutLink = { requestId: firstRequest, executionState: 'completed', replyMessageId: null };
     if (scope === 'reopened') {
       await runtime.close();
       runtime = startRuntime(dir);
-    } else {
-      expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toBeUndefined();
     }
+    expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toEqual(firstWithoutLink);
     const secondReply = await runtime.send(secondRequest, generation, 'identified second');
-    const firstWithoutLink = { requestId: firstRequest, executionState: 'completed', replyMessageId: null };
     expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toEqual(firstWithoutLink);
     await runtime.close();
     runtime = startRuntime(dir);

@@ -1,7 +1,7 @@
 import type { ResponseFormat } from '@shared/response-format';
 import type { AttachmentMetadata } from '@shared/types';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ConfigService } from '../config/config.service';
@@ -55,7 +55,7 @@ export interface StoredApiRequest {
 
 /** Older verified receipts used true before the proof tracked continuity across checkpoints. */
 type ReplyEpoch = true | string;
-type Publication = { file: string; directory: string; epoch?: string };
+type Publication = { file: string; directory: string; epoch?: string; receiptStates?: string[] };
 type GenerationMetadata = { generation: string; publication?: Publication; unconfirmed?: true };
 type ReceiptMutation = () => () => void;
 
@@ -86,6 +86,12 @@ function identity(stat: BigIntStats): string {
 
 function fileVersion(stat: BigIntStats): string {
   return `${identity(stat)}:${stat.mtimeNs}:${stat.size}`;
+}
+
+function receiptStateDigest(message: StoredMessage, receipt: StoredApiRequest): string {
+  return createHash('sha256').update(JSON.stringify([
+    message.id, message.created_at, receipt.fingerprint, receipt.state,
+  ])).digest('hex');
 }
 
 /** Alias for consumers that import the story-entry type from this module. */
@@ -167,11 +173,12 @@ export class MessageStoreService implements OnModuleDestroy {
       }
       const fd = openSync(this.storePath, 'r');
       let history: StoredMessage[];
+      let activeFile: string;
       try {
-        if (fileVersion(fstatSync(fd, { bigint: true })) !== publication.file ||
-            !this.matchesPublication(publication)) return undefined;
+        activeFile = fileVersion(fstatSync(fd, { bigint: true }));
         history = JSON.parse(decryptData(readFileSync(fd, 'utf8'), this.config.getEncryptionKey()));
       } finally { closeSync(fd); }
+      if (!this.matchesPublication({ file: activeFile, directory: publication.directory })) return undefined;
       if (!Array.isArray(history)) {
         this.latchDeliveryLookup();
         return undefined;
@@ -181,6 +188,14 @@ export class MessageStoreService implements OnModuleDestroy {
       if (saved?.role !== 'user' || saved.created_at !== live.created_at ||
           receipt?.storeGeneration !== storeGeneration || receipt.fingerprint !== live.apiRequest.fingerprint) return undefined;
       const executionState = receipt.state;
+      if (activeFile !== publication.file) {
+        // A healthy ordinary snapshot can carry a committed receipt forward.
+        // Older publications relied on the saved acceptance or settlement as evidence of admission.
+        const committed = publication.receiptStates
+          ? publication.receiptStates.includes(receiptStateDigest(saved, receipt))
+          : receipt.outcome?.accepted === true || !!receipt.replyPublication;
+        return committed ? { requestId, executionState, replyMessageId: null } : undefined;
+      }
       let replyMessageId: string | null = null;
       if ((executionState === 'completed' || executionState === 'failed') &&
           receipt.replyPublication === (publication.epoch ?? true) && receipt.replyMessageId) {
@@ -537,7 +552,13 @@ export class MessageStoreService implements OnModuleDestroy {
           }
           // History and its directory are synced. If this final rename is lost, the durable guard stays in place.
           const epoch = typeof replyEpoch === 'string' ? replyEpoch : undefined;
-          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication: { file, directory, epoch } }), false, false);
+          const receiptStates = this.messages.flatMap(message => {
+            const receipt = message.apiRequest;
+            return message.role === 'user' && receipt && receipt.storeGeneration === generation
+              ? [receiptStateDigest(message, receipt)] : [];
+          });
+          const publication = { file, directory, epoch, receiptStates };
+          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication }), false, false);
         }
       } catch (error) {
         rollback?.();

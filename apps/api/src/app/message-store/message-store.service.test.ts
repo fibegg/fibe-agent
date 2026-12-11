@@ -105,6 +105,38 @@ describe('MessageStoreService', () => {
       expect(store.getCommittedRequestState(request.id, randomUUID())).toBeUndefined();
     });
 
+    test('an ordinary replacement carries committed state without admitting a new receipt', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const committed = admit(store, generation, 'committed admission');
+      await store.flushRequestAdmission(generation);
+      const pending = admit(store, generation, 'awaiting its first checkpoint');
+      await store.flush(true);
+
+      for (const reader of [store, makeService()]) {
+        expectState(reader, committed.id, generation, 'pending');
+        expect(reader.getById(pending.id)?.apiRequest).toEqual(pending.metadata);
+        expect(reader.getCommittedRequestState(pending.id, generation)).toBeUndefined();
+      }
+    });
+
+    test('an earlier publication retains an acknowledged receipt after an ordinary replacement', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const request = admit(store, generation, 'acknowledged admission');
+      await store.flushRequestAdmission(generation);
+      await store.saveRequestOutcome(request.id, { accepted: true });
+      const generationPath = join(dataDir, 'message-store-generation.json');
+      const metadata = JSON.parse(readFileSync(generationPath, 'utf8'));
+      delete metadata.publication.receiptStates;
+      writeFileSync(generationPath, JSON.stringify(metadata));
+
+      store.add('assistant', 'ordinary answer');
+      await store.flush(true);
+      expectState(store, request.id, generation, 'pending');
+      expectState(makeService(), request.id, generation, 'pending');
+    });
+
     for (const outcome of ['commit', 'fail'] as const) {
       test(`a paused settlement exposes only the previous checkpoint until ${outcome}`, async () => {
         const store = makeService();
@@ -171,8 +203,8 @@ describe('MessageStoreService', () => {
         const history = durableHistory();
         expect(history.find((row) => row.id === unrelated.id)).toEqual(unrelated);
         expect(history.some((row) => row.id === reply.id)).toBe(false);
-        expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
-        expect(otherWriter.getCommittedRequestState(request.id, generation)).toBeUndefined();
+        expectState(store, request.id, generation, 'running');
+        expectState(otherWriter, request.id, generation, 'running');
       } finally {
         hold.release();
         await settlement;
@@ -295,10 +327,6 @@ describe('MessageStoreService', () => {
       expect(reopened.getById(decoy.id)).toEqual(decoy);
       for (const reader of [store, hydratingWriter, reopened]) {
         expect(reader.getById(request.id)?.apiRequest?.replyMessageId).toBe(reply.id);
-        expect(reader.getCommittedRequestState(request.id, generation)).toBeUndefined();
-      }
-      await hydratingWriter.flushRequestAdmission(generation);
-      for (const reader of [store, hydratingWriter, reopened]) {
         expectState(reader, request.id, generation, 'completed');
       }
     });
