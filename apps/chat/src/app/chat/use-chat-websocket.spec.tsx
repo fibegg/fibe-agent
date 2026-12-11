@@ -47,7 +47,7 @@ describe('useChatWebSocket', () => {
     expect(result.current.errorMessage).toBeNull();
   });
 
-  it.each(['open', 'stale response'])('preserves new prompts during a refresh on %s', async (trigger) => {
+  it.each(['open', 'stale response'])('uses the authoritative prompt snapshot on %s', async (trigger) => {
     const socket: { onopen?: () => void; onmessage?: (event: MessageEvent) => void } = {};
     vi.stubGlobal('WebSocket', class {
       static OPEN = 1;
@@ -58,46 +58,38 @@ describe('useChatWebSocket', () => {
       set onmessage(handler: (event: MessageEvent) => void) { socket.onmessage = handler; }
     });
     let resolveSnapshot!: (response: Response) => void;
-    vi.mocked(apiRequest).mockReturnValueOnce(new Promise((resolve) => {
+    vi.mocked(apiRequest).mockReturnValueOnce(new Promise<Response>((resolve) => {
       resolveSnapshot = resolve;
     }));
     const onLocal = vi.fn();
     const wrapper = ({ children }: { children: React.ReactNode }) => <MemoryRouter>{children}</MemoryRouter>;
-    const { result } = renderHook(
+    renderHook(
       () => useChatWebSocket(undefined, undefined, undefined, undefined, undefined, undefined, onLocal),
       { wrapper },
     );
-    const emit = (data: Record<string, unknown>) => {
-      socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }));
+    const emit = (event: Record<string, unknown>) => {
+      socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }));
     };
-    const live = {
+    const prompt = {
       type: 'ask_user_prompt',
-      promptId: 'live',
-      questionId: 'live',
-      question: 'Latest question',
+      promptId: 'answered-elsewhere',
+      questionId: 'answered-elsewhere',
+      question: 'Choose a result',
       placeholder: '',
     };
-
     act(() => {
       if (trigger === 'open') socket.onopen?.();
-      else emit({ type: 'error', error: 'stale_prompt', statusCode: 409 });
-      emit(live);
-      result.current.send({ action: 'confirm_action_response', promptId: 'answered', confirmed: true });
+      else emit({ type: 'error', statusCode: 409, error: 'stale_prompt' });
+      emit(prompt);
     });
-    expect(onLocal).toHaveBeenLastCalledWith(live);
-    onLocal.mockClear();
+    expect(onLocal).toHaveBeenLastCalledWith(prompt);
 
-    const existing = { kind: 'question', promptId: 'existing', questionId: 'existing', question: 'Still pending', placeholder: '' };
     await act(async () => {
-      resolveSnapshot(Response.json({ pendingPrompts: [
-        existing,
-        { kind: 'question', ...live, question: 'Older snapshot copy' },
-        { kind: 'confirmation', promptId: 'answered', questionId: 'answered', message: 'Already answered', confirmLabel: 'Yes', cancelLabel: 'No' },
-      ] }));
+      resolveSnapshot(Response.json({ pendingPrompts: [] }));
     });
     expect(onLocal.mock.calls).toEqual([
-      [{ type: 'pending_prompts_snapshot', pendingPrompts: [existing] }],
-      [live],
+      [prompt],
+      [{ type: 'pending_prompts_snapshot', pendingPrompts: [] }],
     ]);
   });
 

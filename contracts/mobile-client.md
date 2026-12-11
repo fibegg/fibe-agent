@@ -252,10 +252,10 @@ Prompt events `ask_user_prompt` / `confirm_action_prompt` include identical `pro
 
 ## Sequencing and reconnect
 
-On WebSocket open and after a stale prompt response, web chat requests the live prompt snapshot. It applies the latest in-flight snapshot for that socket, then reapplies newer prompt events by `promptId` (falling back to `questionId`). Local answers sent while the snapshot is pending are excluded from that merge. For example, this event can keep a question visible when it arrives during a refresh whose snapshot has an empty `pendingPrompts` array.
+On WebSocket open and after a stale prompt response, web chat requests the live prompt snapshot. A snapshot from the current socket replaces the pending prompt cards. Subsequent prompt events update those cards by prompt identity. For example, this excerpt from a snapshot clears the pending prompt cards.
 
 ```json
-{"type":"ask_user_prompt","conversationId":"inbox","promptId":"b8888888-8888-4888-8888-888888888888","questionId":"b8888888-8888-4888-8888-888888888888","kind":"question","question":"Which result should I use?","placeholder":""}
+{"pendingPrompts":[]}
 ```
 
 Live snapshots include `streamId: string` and `revision: number`. `stream_start`, `stream_chunk`, `stream_end`, and `queue_updated` events carry the same fields. Revisions increase per conversation per emitted event; snapshots read the last emitted revision. The stream identity is stable for a runtime's conversation sequencing epoch, changing after runtime restart or conversation deletion/recreation (revisions restart at zero). Gemma-routed CLI streams use the same sequencing and conversation broadcasts. Subscribe and buffer, fetch history/live, then apply only events in that epoch newer than the snapshot. A changed stream identity requires a fresh snapshot. There is no replay cursor. At stream end, refresh history and deduplicate by persisted message ID.
