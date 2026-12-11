@@ -148,6 +148,35 @@ describe('MessageStoreService', () => {
       });
     }
 
+    test('an unrelated strict flush cannot acknowledge a still-paused settlement', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const request = admit(store, generation, 'exact execution');
+      await store.flush(true);
+      await store.updateRequestState(request.id, 'running');
+      const otherWriter = makeService();
+      const reply = store.add('assistant', 'exact answer', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
+      const hold = pauseWrite(store, false);
+      const settlement = store.updateRequestState(request.id, 'completed', {
+        request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
+      });
+      try {
+        await hold.paused;
+        const unrelated = otherWriter.add('assistant', 'another writer’s answer');
+        await otherWriter.flush(true);
+        const history = durableHistory();
+        expect(history.find((row) => row.id === unrelated.id)).toEqual(unrelated);
+        expect(history.some((row) => row.id === reply.id)).toBe(false);
+        expectState(store, request.id, generation, 'running');
+        expectState(otherWriter, request.id, generation, 'running');
+      } finally {
+        hold.release();
+        await settlement;
+        hold.restore();
+      }
+      expectCompleted(store, generation, request.id, reply);
+    });
+
     test('a crash snapshot between shared-turn settlements keeps only acknowledged associations', async () => {
       const store = makeService();
       const generation = store.deliveryGeneration();
