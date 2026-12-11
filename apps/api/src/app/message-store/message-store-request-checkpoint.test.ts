@@ -316,14 +316,33 @@ test('a failed ordinary removal publication latches the path for another live st
   try {
     other.hydrate(other.all().filter(message => message.id !== reply.id));
     const open = asyncFs.open;
+    const unlink = asyncFs.unlink;
+    const cleanupStarted = Promise.withResolvers<void>();
+    const finishCleanup = Promise.withResolvers<void>();
     const fault = spyOn(asyncFs, 'open').mockImplementation((path, flags, mode) => {
       if (typeof path === 'string' && path.startsWith(join(dir, '.messages.json.'))) {
         return Promise.reject(new Error('ordinary temp open failed'));
       }
       return open(path, flags, mode);
     });
-    try { await expect(other.flush(true)).rejects.toThrow('ordinary temp open failed'); }
-    finally { fault.mockRestore(); }
+    const cleanup = spyOn(asyncFs, 'unlink').mockImplementation(async path => {
+      if (typeof path === 'string' && path.startsWith(join(dir, '.messages.json.'))) {
+        cleanupStarted.resolve();
+        await finishCleanup.promise;
+      }
+      await unlink(path);
+    });
+    const result = other.flush(true).catch((error: unknown) => error);
+    try {
+      await cleanupStarted.promise;
+      expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();
+    } finally {
+      finishCleanup.resolve();
+      await result;
+      cleanup.mockRestore();
+      fault.mockRestore();
+    }
+    expect(await result).toMatchObject({ message: 'ordinary temp open failed' });
     expect(store.getById(reply.id)).toBe(reply);
     expect(JSON.parse(fs.readFileSync(join(dir, 'messages.json'), 'utf8')).some((message: { id: string }) => message.id === reply.id)).toBe(true);
     expect(store.getCommittedRequestState(requestId, generation)).toBeUndefined();

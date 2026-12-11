@@ -50,10 +50,12 @@ export interface StoredApiRequest {
   state: 'pending' | 'running' | 'completed' | 'failed' | 'outcome_unknown';
   replyMessageId?: string;
   replyCommitEpoch?: string; // retained for projection of history from the earlier writer
-  replyPublication?: true;
+  replyPublication?: ReplyEpoch;
 }
 
-type Publication = { file: string; directory: string };
+/** Older verified receipts used true before the proof tracked continuity across checkpoints. */
+type ReplyEpoch = true | string;
+type Publication = { file: string; directory: string; epoch?: string };
 type GenerationMetadata = { generation: string; publication?: Publication; unconfirmed?: true };
 type ReceiptMutation = () => () => void;
 
@@ -157,15 +159,17 @@ export class MessageStoreService implements OnModuleDestroy {
       const metadata = this.readGenerationMetadata();
       if (metadata?.generation !== storeGeneration) return undefined;
       if (metadata.unconfirmed) this.latchDeliveryLookup();
-      if (!metadata.publication || metadata.unconfirmed) return undefined;
+      const { publication } = metadata;
+      if (!publication || metadata.unconfirmed) return undefined;
+      if (!this.matchesPublicationDirectory(publication)) {
+        this.latchDeliveryLookup();
+        return undefined;
+      }
       const fd = openSync(this.storePath, 'r');
       let history: StoredMessage[];
       try {
-        if (fileVersion(fstatSync(fd, { bigint: true })) !== metadata.publication.file ||
-            !this.matchesPublication(metadata.publication)) {
-          this.latchDeliveryLookup();
-          return undefined;
-        }
+        if (fileVersion(fstatSync(fd, { bigint: true })) !== publication.file ||
+            !this.matchesPublication(publication)) return undefined;
         history = JSON.parse(decryptData(readFileSync(fd, 'utf8'), this.config.getEncryptionKey()));
       } finally { closeSync(fd); }
       if (!Array.isArray(history)) {
@@ -179,7 +183,7 @@ export class MessageStoreService implements OnModuleDestroy {
       const executionState = receipt.state;
       let replyMessageId: string | null = null;
       if ((executionState === 'completed' || executionState === 'failed') &&
-          receipt.replyPublication === true && receipt.replyMessageId) {
+          receipt.replyPublication === (publication.epoch ?? true) && receipt.replyMessageId) {
         const reply = this.messages.find(message => message.id === receipt.replyMessageId);
         const persisted = history.find(message => message.id === receipt.replyMessageId);
         if (reply?.role === 'assistant' && reply.replyRequestId === requestId &&
@@ -231,7 +235,7 @@ export class MessageStoreService implements OnModuleDestroy {
     try {
       if (this.lookupUnavailable() || !this.matchesGeneration(expected)) return false;
       const metadata = this.readGenerationMetadata();
-      if (metadata?.unconfirmed || (metadata?.publication && !this.matchesPublication(metadata.publication))) {
+      if (metadata?.unconfirmed || (metadata?.publication && !this.matchesPublicationDirectory(metadata.publication))) {
         this.latchDeliveryLookup();
         return false;
       }
@@ -265,8 +269,12 @@ export class MessageStoreService implements OnModuleDestroy {
     return true;
   }
 
+  private matchesPublicationDirectory(publication: Publication): boolean {
+    return publication.directory === identity(statSync(dirname(this.storePath), { bigint: true }));
+  }
+
   private matchesPublication(publication: Publication): boolean {
-    return publication.directory === identity(statSync(dirname(this.storePath), { bigint: true })) &&
+    return this.matchesPublicationDirectory(publication) &&
       publication.file === fileVersion(statSync(this.storePath, { bigint: true }));
   }
 
@@ -463,7 +471,7 @@ export class MessageStoreService implements OnModuleDestroy {
       return;
     }
     if (state === 'running') this.assertGeneration(request.storeGeneration);
-    await this.checkpoint(request.storeGeneration, canPublish => {
+    await this.checkpoint(request.storeGeneration, replyEpoch => {
       if (this.indexById.get(id)?.apiRequest !== request) {
         if (state === 'running') throw new StoreGenerationChangedError();
         return;
@@ -474,14 +482,14 @@ export class MessageStoreService implements OnModuleDestroy {
       const previous = request.state;
       const previousReply = request.replyMessageId;
       const previousPublication = request.replyPublication;
-      const ownsReply = canPublish && (state === 'completed' || state === 'failed') && reply?.request === request &&
+      const ownsReply = replyEpoch !== undefined && (state === 'completed' || state === 'failed') && reply?.request === request &&
         reply.message.role === 'assistant' && reply.message.replyRequestId === id &&
         this.messages.includes(reply.message) && reply.isCurrent();
       return () => {
         request.state = state;
         if (ownsReply) {
           request.replyMessageId = reply.message.id;
-          request.replyPublication = true;
+          request.replyPublication = replyEpoch;
         } else if (state !== previous) {
           delete request.replyMessageId;
           delete request.replyPublication;
@@ -501,16 +509,21 @@ export class MessageStoreService implements OnModuleDestroy {
     }
   }
 
-  private async checkpoint(generation?: string, prepare?: (canPublish: boolean) => ReceiptMutation | undefined): Promise<void> {
+  private async checkpoint(generation?: string, prepare?: (replyEpoch?: ReplyEpoch) => ReceiptMutation | undefined): Promise<void> {
     const written = this.jsonWriter.scheduleCheckpoint(() => {
       let rollback: (() => void) | undefined;
       try {
         // The legacy writer refuses to publish into a missing conversation directory.
         const directory = identity(statSync(dirname(this.storePath), { bigint: true }));
         const metadata = generation ? this.readGenerationMetadata() : undefined;
-        if (metadata?.publication && !this.matchesPublication(metadata.publication)) this.latchDeliveryLookup();
+        const previous = metadata?.publication;
+        if (previous && previous.directory !== directory) this.latchDeliveryLookup();
         const canPublish = !!metadata && metadata.generation === generation && !metadata.unconfirmed && !this.lookupUnavailable();
-        const apply = prepare?.(canPublish);
+        // A replacement file loses the prior reply proof. A verified checkpoint can start a fresh epoch.
+        const replyEpoch = canPublish
+          ? (previous && this.matchesPublication(previous) ? previous.epoch ?? true : randomUUID())
+          : undefined;
+        const apply = prepare?.(replyEpoch);
         if (canPublish && this.deliveryLookupLatched()) throw new Error('Cannot confirm the active history scope');
         // This is synchronous inside the writer queue. A reader before it starts sees the previous file and proof.
         if (canPublish) this.writeDurably(this.generationPath, JSON.stringify({ generation, unconfirmed: true }));
@@ -523,7 +536,8 @@ export class MessageStoreService implements OnModuleDestroy {
             throw new Error('Cannot confirm the active history publication');
           }
           // History and its directory are synced. If this final rename is lost, the durable guard stays in place.
-          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication: { file, directory } }), false, false);
+          const epoch = typeof replyEpoch === 'string' ? replyEpoch : undefined;
+          this.writeDurably(this.generationPath, JSON.stringify({ generation, publication: { file, directory, epoch } }), false, false);
         }
       } catch (error) {
         rollback?.();

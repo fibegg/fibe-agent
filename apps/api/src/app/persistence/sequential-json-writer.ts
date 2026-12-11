@@ -110,6 +110,7 @@ export class SequentialJsonWriter {
       await rename(tempPath, this.filePath);
       await this.syncDirectory(dirname(this.filePath));
     } catch (err) {
+      this.onWriteFailure?.();
       if (handle) {
         try {
           await handle.close();

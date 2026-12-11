@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { filter, firstValueFrom, timeout } from 'rxjs';
-import { WS_EVENT } from '@shared/ws-constants';
+import { WS_ACTION, WS_EVENT } from '@shared/ws-constants';
 import { AgentModeStoreService } from '../agent-mode/agent-mode.store.service';
 import { ConversationManagerService } from '../conversation/conversation-manager.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
@@ -59,6 +59,12 @@ function startRuntime(dir: string) {
       });
       return reply!.id;
     },
+    async sendWeb(text: string) {
+      await orchestrator.handleClientMessage(context, { action: WS_ACTION.SEND_CHAT_MESSAGE, text });
+      const reply = messageStore.all().find(message => message.role === 'assistant' && message.body === `reply to ${text}`);
+      expect(reply).toBeDefined();
+      expect(reply?.replyRequestId).toBeUndefined();
+    },
     async close() {
       await Promise.all([conversations, messageStore, activityStore, model, effort, mode].map(store => store.onModuleDestroy()));
     },
@@ -81,6 +87,36 @@ test('production turns link their exact reply before and after reopening the his
     const secondReply = await runtime.send(secondRequest, generation, 'second');
     expect(secondReply).not.toBe(firstReply);
     expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)?.replyMessageId).toBe(firstReply);
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each(['live', 'reopened'])('an identified turn gets a fresh reply proof after a web turn in a %s store', async scope => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-mixed-publication-'));
+  const firstRequest = 'ab111111-1111-4111-8111-111111111111';
+  const secondRequest = 'ab222222-2222-4222-8222-222222222222';
+  let runtime = startRuntime(dir);
+  try {
+    const generation = runtime.messageStore.deliveryGeneration();
+    await runtime.send(firstRequest, generation, 'identified first');
+    await runtime.sendWeb('web');
+    if (scope === 'reopened') {
+      await runtime.close();
+      runtime = startRuntime(dir);
+    } else {
+      expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toBeUndefined();
+    }
+    const secondReply = await runtime.send(secondRequest, generation, 'identified second');
+    const firstWithoutLink = { requestId: firstRequest, executionState: 'completed', replyMessageId: null };
+    expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toEqual(firstWithoutLink);
+    await runtime.close();
+    runtime = startRuntime(dir);
+    expect(runtime.messageStore.getCommittedRequestState(secondRequest, generation)).toEqual({
+      requestId: secondRequest, executionState: 'completed', replyMessageId: secondReply,
+    });
+    expect(runtime.messageStore.getCommittedRequestState(firstRequest, generation)).toEqual(firstWithoutLink);
   } finally {
     await runtime.close();
     rmSync(dir, { recursive: true, force: true });
