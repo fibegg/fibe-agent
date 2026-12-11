@@ -9,7 +9,7 @@ import {
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ChatPage } from './chat-page';
-import { isAuthenticated } from '../api-url';
+import { apiRequest, isAuthenticated } from '../api-url';
 import { useScrollToBottom } from '../chat/use-scroll-to-bottom';
 import { useChatLayout } from '../chat/use-chat-layout';
 import { useChatInitialData } from '../chat/use-chat-initial-data';
@@ -18,6 +18,7 @@ import { useConversations } from '../chat/use-conversations';
 import { useAgentFiles } from '../chat/use-agent-files';
 import { consumeGreeting } from '../postmessage-greeting';
 import { CHAT_STATES } from '../chat/chat-state';
+import { olderRuntimeConfig, replyLinkRuntimeConfig } from '../chat/reply-link.fixtures';
 
 vi.mock('../chat/use-local-stt', () => ({
   useLocalStt: vi.fn().mockReturnValue({
@@ -303,7 +304,11 @@ vi.mock('../chat/chat-settings-modal', () => ({
 }));
 
 vi.mock('../chat/chat-header', () => ({
-  ChatHeader: () => <header data-testid="chat-header">Header</header>,
+  ChatHeader: (props: { agentProviderLabel: string; simplicateMode: boolean }) => (
+    <header data-testid="chat-header" data-simplicate-mode={String(props.simplicateMode)}>
+      {props.agentProviderLabel}
+    </header>
+  ),
 }));
 
 vi.mock('../chat/chat-error-banner', () => ({
@@ -459,6 +464,33 @@ describe('ChatPage', () => {
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <MemoryRouter>{children}</MemoryRouter>
   );
+
+  it('renders the same provider label and UI mode with or without requestReplyLink', async () => {
+    const consoleError = vi.spyOn(console, 'error');
+    const renderedText: Array<string | null> = [];
+
+    try {
+      for (const config of [olderRuntimeConfig, replyLinkRuntimeConfig]) {
+        await vi.mocked(apiRequest).withImplementation(
+          async (path) => Response.json(path === '/api/runtime-config' ? config : []),
+          async () => {
+            const { container, unmount } = render(<ChatPage />, { wrapper });
+            await waitFor(() => expect(screen.getByTestId('chat-header').textContent).toBe('Codex'));
+            expect(apiRequest).toHaveBeenCalledWith('/api/runtime-config');
+            expect(screen.getByTestId('chat-header').getAttribute('data-simplicate-mode')).toBe('false');
+            expect(screen.queryByRole('button', { name: /expand file explorer/i })).toBeNull();
+            expect(localStorage.getItem('simplicate-mode')).toBeNull();
+            renderedText.push(container.textContent);
+            unmount();
+          },
+        );
+      }
+      expect(renderedText[1]).toBe(renderedText[0]);
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 
   it('sends the stable promptId when answering a recovered confirmation', () => {
     render(<MemoryRouter><ChatPage /></MemoryRouter>);

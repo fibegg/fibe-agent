@@ -2,11 +2,14 @@ import { createRef } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import {
   render,
+  renderHook,
   screen,
   act,
   fireEvent,
   waitFor,
 } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { apiRequest } from '../api-url';
 import {
   MessageList,
   type ChatMessage,
@@ -14,8 +17,11 @@ import {
   type ConversationResetSeparator,
 } from './message-list';
 import { useLocalTts } from './use-local-tts';
+import { useChatInitialData } from './use-chat-initial-data';
+import { linkedReply, unlinkedReply } from './reply-link.fixtures';
 
 vi.mock('../api-url', () => ({
+  apiRequest: vi.fn(),
   buildApiUrl: (path: string) => path,
   getAuthTokenForRequest: () => 'tok',
 }));
@@ -50,6 +56,71 @@ vi.mock('./use-local-tts', () => ({
 }));
 
 describe('MessageList', () => {
+  it.each([
+    ['default', '/api/messages'],
+    ['thread-123', '/api/conversations/thread-123/messages'],
+  ])('renders and caches %s history with or without requestId', async (conversationId, path) => {
+    const userMessage = {
+      id: 'user-before-reply',
+      role: 'user',
+      body: 'Show the result.',
+      created_at: '2026-12-11T11:59:58.000Z',
+    };
+    const withoutLink = [userMessage, unlinkedReply];
+    const withLink = [userMessage, linkedReply];
+    const consoleError = vi.spyOn(console, 'error');
+    let response: ChatMessage[] = withoutLink;
+
+    try {
+      await vi.mocked(apiRequest).withImplementation(async (requestPath) => {
+        if (requestPath === path && !response.length) return new Response(null, { status: 503 });
+        return Response.json(requestPath === path ? response : []);
+      }, async () => {
+        const { result } = renderHook(() => useChatInitialData(true, conversationId), {
+          wrapper: ({ children }) => (
+            <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+              {children}
+            </MemoryRouter>
+          ),
+        });
+        await waitFor(() => expect(result.current.messages).toEqual(withoutLink));
+        expect(apiRequest).toHaveBeenCalledWith(path);
+        const ref = createRef<MessageListHandle>();
+        const { container, rerender } = render(
+          <MessageList ref={ref} messages={result.current.messages} streamingText="" isStreaming={false} />,
+        );
+        const visibleText = container.textContent;
+        expect(screen.getByText(userMessage.body)).toBeTruthy();
+        expect(screen.getByText(linkedReply.body)).toBeTruthy();
+
+        response = withLink;
+        await act(() => result.current.loadMessages());
+        expect(result.current.messages).toEqual(withLink);
+        rerender(
+          <MessageList ref={ref} messages={result.current.messages} streamingText="" isStreaming={false} />,
+        );
+        expect(container.textContent).toBe(visibleText);
+        expect(container.innerHTML).not.toContain(linkedReply.requestId);
+        expect(
+          Array.from(container.querySelectorAll('[data-message-id]'), (row) => row.getAttribute('data-message-id')),
+        ).toEqual([userMessage.id, linkedReply.id]);
+
+        act(() => {
+          expect(ref.current?.scrollToMessage({ messageId: linkedReply.id })).toBe(true);
+        });
+        expect(container.querySelector(`[data-message-id="${linkedReply.id}"]`)?.className).toContain('ring-ring');
+
+        response = [];
+        await act(() => result.current.loadMessages());
+        expect(result.current.messagesLoadError).toBe(true);
+        expect(result.current.messages).toEqual(withLink);
+        expect(consoleError).not.toHaveBeenCalled();
+      });
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('renders without error when messages is empty and not streaming', () => {
     render(<MessageList messages={[]} streamingText="" isStreaming={false} />);
     expect(screen.queryByText(/\d{1,2}:\d{2} (AM|PM)/)).toBeFalsy();

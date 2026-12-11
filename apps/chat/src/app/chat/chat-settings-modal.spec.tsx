@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ChatSettingsModal } from './chat-settings-modal';
 import { CHAT_STATES } from './chat-state';
 import { API_PATHS } from '@shared/api-paths';
+import { linkedReply, unlinkedReply } from './reply-link.fixtures';
 
 vi.mock('../api-url', () => ({
   apiRequest: vi
@@ -30,6 +31,66 @@ vi.mock('../activity-type-filters', () => ({
 }));
 
 describe('ChatSettingsModal', () => {
+  it('downloads the original export with or without requestId', async () => {
+    const { apiRequest } = await import('../api-url');
+    const url = 'blob:chat-export';
+    const createObjectURL = vi.fn().mockReturnValue(url);
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const consoleError = vi.spyOn(console, 'error');
+
+    try {
+      const { container } = render(
+        <ChatSettingsModal
+          open
+          isStandalone
+          onClose={vi.fn()}
+          state={CHAT_STATES.AUTHENTICATED}
+          onStartAuth={vi.fn()}
+          onReauthenticate={vi.fn()}
+          onLogout={vi.fn()}
+        />,
+      );
+      await screen.findByText('Done');
+      const visibleText = container.textContent;
+
+      for (const message of [unlinkedReply, linkedReply]) {
+        const exportData = {
+          messages: [message],
+          activities: [],
+          model: message.model,
+          effort: 'low',
+          exported_at: message.created_at,
+          agent_id: 'default',
+        };
+        const blob = new Blob([JSON.stringify(exportData)], { type: 'application/json' });
+        const response = { ok: true, blob: async () => blob } as Response;
+        vi.mocked(apiRequest).mockClear().mockResolvedValueOnce(response);
+        createObjectURL.mockClear();
+        revokeObjectURL.mockClear();
+
+        fireEvent.click(screen.getByRole('button', { name: /export my data/i }));
+
+        await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith(url));
+        expect(apiRequest).toHaveBeenCalledWith('/data-privacy/export');
+        expect(createObjectURL.mock.calls[0]?.[0]).toBe(blob);
+        expect(click.mock.contexts.at(-1)?.href).toBe(url);
+        expect(click.mock.contexts.at(-1)?.download).toBe('fibe_agent_data_export.json');
+        expect(container.textContent).toBe(visibleText);
+        expect(screen.queryByRole('alert')).toBeNull();
+      }
+      expect(click).toHaveBeenCalledTimes(2);
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
   it.each(['export', 'delete'])('surfaces non-OK %s instead of claiming success', async (operation) => {
     const { apiRequest } = await import('../api-url');
     const blob = vi.fn();

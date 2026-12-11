@@ -4,6 +4,7 @@ import { renderHook, waitFor, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { useChatInitialData } from './use-chat-initial-data';
 import type { ChatListItem } from './message-list';
+import { olderRuntimeConfig, replyLinkRuntimeConfig } from './reply-link.fixtures';
 
 const mockApiRequest = vi.fn();
 vi.mock('../api-url', async () => ({
@@ -12,7 +13,11 @@ vi.mock('../api-url', async () => ({
 }));
 
 function wrapper({ children }: { children: React.ReactNode }) {
-  return <MemoryRouter>{children}</MemoryRouter>;
+  return (
+    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      {children}
+    </MemoryRouter>
+  );
 }
 
 describe('useChatInitialData', () => {
@@ -36,6 +41,25 @@ describe('useChatInitialData', () => {
     const { result } = renderHook(() => useChatInitialData(false), { wrapper });
     await act(async () => { await Promise.resolve(); });
     expect(result.current.agentProvider).toBeNull();
+  });
+
+  it('stores the same provider identity with or without requestReplyLink', async () => {
+    const consoleError = vi.spyOn(console, 'error');
+    try {
+      for (const config of [olderRuntimeConfig, replyLinkRuntimeConfig]) {
+        const fetchMock = vi.fn().mockResolvedValue(Response.json(config));
+        vi.stubGlobal('fetch', fetchMock);
+        const { result, unmount } = renderHook(() => useChatInitialData(false), { wrapper });
+
+        await waitFor(() => expect(result.current.agentProvider).toBe('openai-codex'));
+        expect(fetchMock).toHaveBeenCalledWith('/api/runtime-config');
+        expect(result.current).not.toHaveProperty('requestReplyLink');
+        unmount();
+      }
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
   beforeEach(() => {
     mockApiRequest.mockReset();

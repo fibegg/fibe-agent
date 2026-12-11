@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
 import { act } from 'react';
 import { AvatarConfigProvider, useAvatarConfig } from './avatar-config-context';
+import { olderRuntimeConfig, replyLinkRuntimeConfig } from './chat/reply-link.fixtures';
 
 
 function TestConsumer() {
@@ -17,6 +18,33 @@ function TestConsumer() {
 describe('AvatarConfigProvider', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('renders the same avatars with or without requestReplyLink', async () => {
+    const consoleError = vi.spyOn(console, 'error');
+    try {
+      for (const config of [olderRuntimeConfig, replyLinkRuntimeConfig]) {
+        const json = vi.fn().mockResolvedValue(config);
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json });
+        vi.stubGlobal('fetch', fetchMock);
+        const { container, unmount } = render(
+          <AvatarConfigProvider>
+            <TestConsumer />
+          </AvatarConfigProvider>,
+        );
+
+        await act(async () => {});
+
+        expect(fetchMock).toHaveBeenCalledWith('/api/runtime-config');
+        expect(json).toHaveBeenCalledOnce();
+        expect(container.textContent).toBe('nonenone');
+        unmount();
+      }
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('provides undefined defaults before fetch resolves', async () => {
