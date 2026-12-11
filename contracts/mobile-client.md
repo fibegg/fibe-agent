@@ -246,6 +246,12 @@ Web chat skips marked structured chunks and reloads history at the marked end or
 
 `GET /api/runtime-config` is public and preserves its existing response fields, adding `lockChatModel: boolean`. It is `truthy(process.env.LOCK_CHAT_MODEL)`: trimmed, case-insensitive `1`, `true` or `yes` is true; absent/other values are false. A locked client disables model selection. Existing clients may ignore the field; clients talking to older runtimes decode it as optional.
 
+Web chat uses the advertised Boolean when available and falls back to its build-time setting when the field is absent. This runtime-config excerpt locks the web picker even in a build whose default leaves it unlocked.
+
+```json
+{"lockChatModel":true}
+```
+
 The same response exposes `structuredOutput: boolean`, derived from the selected strategy's actual `supportsStructuredOutput()` predicate, including its configured transport. Reading this capability does not invoke a model. Clients should request structured responses only when it is `true`; a missing field from an older runtime does not advertise support. This capability does not guarantee that every model accepts every schema. A structured request failure does not automatically start an ordinary replacement turn.
 
 `requestReplyLink: boolean` is a top-level sibling of `structuredOutput` and `lockChatModel`. It is `true` when the runtime implements the saved-message field and the request-state read defined above. The capability is independent of provider, model, and steer support. Supporting runtimes always emit a Boolean. Older runtimes can omit it.

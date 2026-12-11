@@ -9,7 +9,7 @@ import {
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ChatPage } from './chat-page';
-import { apiRequest, isAuthenticated } from '../api-url';
+import { apiRequest, isAuthenticated, isChatModelLocked } from '../api-url';
 import { useScrollToBottom } from '../chat/use-scroll-to-bottom';
 import { useChatLayout } from '../chat/use-chat-layout';
 import { useChatInitialData } from '../chat/use-chat-initial-data';
@@ -304,8 +304,12 @@ vi.mock('../chat/chat-settings-modal', () => ({
 }));
 
 vi.mock('../chat/chat-header', () => ({
-  ChatHeader: (props: { agentProviderLabel: string; simplicateMode: boolean }) => (
-    <header data-testid="chat-header" data-simplicate-mode={String(props.simplicateMode)}>
+  ChatHeader: (props: { agentProviderLabel: string; simplicateMode: boolean; modelLocked: boolean }) => (
+    <header
+      data-testid="chat-header"
+      data-simplicate-mode={String(props.simplicateMode)}
+      data-model-locked={String(props.modelLocked)}
+    >
       {props.agentProviderLabel}
     </header>
   ),
@@ -370,6 +374,7 @@ describe('ChatPage', () => {
     );
 
     vi.mocked(isAuthenticated).mockReturnValue(true);
+    vi.mocked(isChatModelLocked).mockReturnValue(false);
     vi.mocked(consumeGreeting).mockReturnValue(null);
     vi.mocked(useConversations).mockReturnValue({
       conversations: [],
@@ -490,6 +495,25 @@ describe('ChatPage', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  it.each([
+    { buildLock: false, runtimeLock: true, expected: true },
+    { buildLock: true, runtimeLock: false, expected: false },
+    { buildLock: true, runtimeLock: undefined, expected: true },
+  ])('uses the runtime lock $runtimeLock with a build default of $buildLock', async ({ buildLock, runtimeLock, expected }) => {
+    vi.mocked(isChatModelLocked).mockReturnValue(buildLock);
+    await vi.mocked(apiRequest).withImplementation(
+      async (path) => Response.json(path === '/api/runtime-config'
+        ? { agentProviderLabel: 'Codex', lockChatModel: runtimeLock }
+        : []),
+      async () => {
+        render(<ChatPage />, { wrapper });
+        const header = screen.getByTestId('chat-header');
+        await waitFor(() => expect(header.textContent).toBe('Codex'));
+        expect(header.getAttribute('data-model-locked')).toBe(String(expected));
+      },
+    );
   });
 
   it('sends the stable promptId when answering a recovered confirmation', () => {

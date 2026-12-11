@@ -120,6 +120,7 @@ const LazyDiffPanel = lazy(() =>
 interface RuntimeConfigResponse {
   agentProviderLabel?: string | null;
   simplicate?: boolean;
+  lockChatModel?: boolean;
 }
 
 function timestampMs(value: string | null | undefined): number | null {
@@ -288,6 +289,7 @@ export function ChatPage() {
     isStandaloneMode(),
   );
   const [agentProviderLabel, setAgentProviderLabel] = useState('Agent');
+  const [runtimeModelLock, setRuntimeModelLock] = useState<boolean | undefined>();
   const supportsImmediateSteer = useMemo(() => {
     const provider =
       `${agentProvider ?? ''} ${agentProviderLabel ?? ''}`.toLowerCase();
@@ -522,12 +524,16 @@ export function ChatPage() {
       .then((config: RuntimeConfigResponse | null) => {
         if (cancelled) return;
         setAgentProviderLabel(config?.agentProviderLabel?.trim() || 'Agent');
+        const modelLock = config?.lockChatModel;
+        setRuntimeModelLock(typeof modelLock === 'boolean' ? modelLock : undefined);
         if (readStoredSimplicateMode() === null) {
           setSimplicateMode(config?.simplicate === true);
         }
       })
       .catch(() => {
-        if (!cancelled) setAgentProviderLabel('Agent');
+        if (cancelled) return;
+        setAgentProviderLabel('Agent');
+        setRuntimeModelLock(undefined);
       });
 
     return () => {
@@ -1266,7 +1272,7 @@ export function ChatPage() {
 
   const { statusClass, showModelSelector, showAuthModal, authModalForModal } =
     useChatAuthUI(state, authModal);
-  const chatModelLocked = isChatModelLocked();
+  const chatModelLocked = runtimeModelLock ?? isChatModelLocked();
 
   const openSettings = useCallback(() => {
     if (isMobile) {
