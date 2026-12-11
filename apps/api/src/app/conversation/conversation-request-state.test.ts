@@ -20,6 +20,7 @@ const requestId = 'aabbccdd-1111-8111-8111-111111111111';
 const legacyRequestId = 'aabbccdd-2222-4222-8222-222222222222';
 const obsoleteRequestId = 'aabbccdd-3333-4333-8333-333333333333';
 const unknownRequestId = 'aabbccdd-4444-4444-8444-444444444444';
+const runningRequestId = 'aabbccdd-5555-4555-8555-555555555555';
 const password = 'fixture-agent-password';
 
 describe('Conversation delivery HTTP routes', () => {
@@ -58,7 +59,10 @@ describe('Conversation delivery HTTP routes', () => {
     const request = addReceipt(requestId, storeGeneration, 'running');
     addReceipt(legacyRequestId, storeGeneration, 'completed');
     addReceipt(obsoleteRequestId, otherGeneration, 'completed');
-    const reply = messageStore.add('assistant', 'Saved reply');
+    addReceipt(runningRequestId, storeGeneration, 'pending');
+    await messageStore.flushRequestAdmission(storeGeneration);
+    await messageStore.updateRequestState(runningRequestId, 'running');
+    const reply = messageStore.add('assistant', 'Saved reply', undefined, undefined, undefined, undefined, undefined, undefined, requestId);
     replyMessageId = reply.id;
     await messageStore.updateRequestState(requestId, 'completed', {
       request,
@@ -173,6 +177,16 @@ describe('Conversation delivery HTTP routes', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({
       requestId: legacyRequestId, executionState: 'completed', replyMessageId: null,
+    });
+  });
+
+  test('returns exactly the committed running state and a null reply link', async () => {
+    const res = await get(runningRequestId);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      requestId: runningRequestId,
+      executionState: 'running',
+      replyMessageId: null,
     });
   });
 
