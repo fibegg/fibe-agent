@@ -37,8 +37,8 @@ describe('ChatSettingsModal', () => {
     const createObjectURL = vi.fn().mockReturnValue(url);
     const revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', class extends URL {
-      static createObjectURL = createObjectURL;
-      static revokeObjectURL = revokeObjectURL;
+      static override createObjectURL = createObjectURL;
+      static override revokeObjectURL = revokeObjectURL;
     });
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const consoleError = vi.spyOn(console, 'error');
