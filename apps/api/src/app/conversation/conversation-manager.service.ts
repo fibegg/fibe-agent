@@ -238,7 +238,7 @@ export class ConversationManagerService implements OnModuleDestroy {
     }
   }
 
-  delete(id: string): boolean {
+  delete(id: string, beforeCleanup?: () => void): boolean {
     if (this.isProtected(id)) return false;
     const bundle = this.bundles.get(id);
     if (!bundle) return false;
@@ -248,6 +248,7 @@ export class ConversationManagerService implements OnModuleDestroy {
       this.logger.warn(`Failed to invalidate deliveries for ${id}: ${error}`);
       return false;
     }
+    beforeCleanup?.();
     this.bundles.delete(id);
     this.flushIndex();
     const dir = this.convDir(id);

@@ -205,27 +205,37 @@ describe('Conversation delivery HTTP routes', () => {
       });
     }
 
-    test('broadcasts deletion and ends the session after the manager succeeds', async () => {
+    test('invalidates deliveries before broadcasting and ending the session, then cleans up', async () => {
       const { id } = manager.createWithId('delete-success');
+      const { messageStore } = manager.get(id)!;
+      const generation = messageStore.deliveryGeneration();
+      const directory = manager.dataDirFor(id);
       deletionEffects.length = 0;
-      const deleteFromManager = manager.delete.bind(manager);
-      const deleteSpy = spyOn(manager, 'delete').mockImplementation((conversationId) => {
-        const ok = deleteFromManager(conversationId);
-        deletionEffects.push(['manager returned', conversationId, ok]);
-        return ok;
+      const invalidateDeliveryGeneration = messageStore.invalidateDeliveryGeneration.bind(messageStore);
+      const invalidate = spyOn(messageStore, 'invalidateDeliveryGeneration').mockImplementation(() => {
+        invalidateDeliveryGeneration();
+        deletionEffects.push(['generation invalidated', messageStore.matchesGeneration(generation)]);
+      });
+      const removeConversationDir = manager['removeConversationDir'].bind(manager);
+      const cleanup = spyOn(manager, 'removeConversationDir').mockImplementation((conversationId, dir) => {
+        deletionEffects.push(['cleanup', conversationId, dir]);
+        return removeConversationDir(conversationId, dir);
       });
       try {
         const res = await deleteConversation(id);
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({ ok: true });
         expect(manager.get(id)).toBeUndefined();
+        expect(existsSync(directory)).toBe(false);
         expect(deletionEffects).toEqual([
-          ['manager returned', id, true],
+          ['generation invalidated', false],
           ['broadcast', WS_EVENT.CONVERSATION_DELETED, { id }],
           ['destroyConversation', id],
+          ['cleanup', id, directory],
         ]);
       } finally {
-        deleteSpy.mockRestore();
+        invalidate.mockRestore();
+        cleanup.mockRestore();
       }
     });
 
@@ -242,6 +252,7 @@ describe('Conversation delivery HTTP routes', () => {
         expect(res.json()).toEqual({ ok: false });
         expect(invalidate).toHaveBeenCalledTimes(1);
         expect(manager.get(id)).toBe(bundle);
+        expect(existsSync(manager.dataDirFor(id))).toBe(true);
         expect(deletionEffects).toEqual([]);
       } finally {
         invalidate.mockRestore();
