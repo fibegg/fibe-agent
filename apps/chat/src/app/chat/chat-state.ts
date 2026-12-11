@@ -97,6 +97,7 @@ export interface ServerMessage {
   type: string;
   status?: string;
   isProcessing?: boolean;
+  structuredOutput?: boolean;
   url?: string;
   code?: string;
   message?: string;

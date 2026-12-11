@@ -501,6 +501,17 @@ describe('ChatPage', () => {
     expect(send).toHaveBeenCalledWith({ action: 'confirm_action_response', questionId: 'stable-prompt', promptId: 'stable-prompt', confirmed: true });
   });
 
+  it('reloads saved history at the end of a structured turn without appending a local prose bubble', async () => {
+    await act(async () => { render(<ChatPage />, { wrapper }); });
+    const data = vi.mocked(useChatInitialData).mock.results.at(-1)!.value;
+    vi.mocked(data.setMessages).mockClear();
+    const callbacks = vi.mocked(useChatWebSocket).mock.calls.at(-1);
+    act(() => callbacks?.[3]?.(undefined, 'openai-codex', true));
+
+    expect(data.loadMessages).toHaveBeenCalledOnce();
+    expect(data.setMessages).not.toHaveBeenCalled();
+  });
+
   it('renders the chat page when authenticated', () => {
     render(<ChatPage />, { wrapper });
     expect(screen.getByTestId('chat-header')).toBeTruthy();

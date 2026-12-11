@@ -5,7 +5,8 @@ export interface UseChatStreamingProps {
     finalText: string,
     usage?: { inputTokens: number; outputTokens: number },
     model?: string,
-    streamModel?: string | null
+    streamModel?: string | null,
+    structuredOutput?: boolean
   ) => void;
   resetForNewStream: (data?: { model?: string }) => void;
   persistenceKey?: string | null;
@@ -118,10 +119,11 @@ export function useChatStreaming({
   const handleStreamEnd = useCallback(
     (
       usage?: { inputTokens: number; outputTokens: number },
-      model?: string
+      model?: string,
+      structuredOutput?: boolean
     ) => {
       writePersistedDraft(draftStorageKey, '');
-      onStreamEndCallback(finalTextRef.current, usage, model, streamModelRef.current);
+      onStreamEndCallback(finalTextRef.current, usage, model, streamModelRef.current, structuredOutput);
     },
     [draftStorageKey, onStreamEndCallback]
   );

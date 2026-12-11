@@ -56,7 +56,7 @@ import {
   parseAgentModeText,
   type AgentWorkMode,
 } from './agent-mode-markers';
-import { assistantReplyText } from './display-answer';
+import { assistantReplyText, formatAssistantReply } from './display-answer';
 import { prepareUserMessageMarkdownForRender } from './user-markdown-prep';
 import {
   estimateMessageHeight,
@@ -366,6 +366,7 @@ export interface ChatMessage {
   id?: string;
   role: string;
   body: string;
+  structuredOutput?: unknown;
   created_at: string;
   imageUrls?: string[];
   attachmentFilenames?: string[];
@@ -492,9 +493,9 @@ const MessageRow = memo(
     const { locale, t } = useI18n();
     const { userAvatarUrl } = useAvatarConfig();
     const isUser = msg.role === 'user';
-    const replyText = useMemo(
-      () => (isUser ? msg.body : assistantReplyText(msg.body)),
-      [isUser, msg.body],
+    const { text: replyText, isJson: isJsonReply } = useMemo(
+      () => isUser ? { text: msg.body, isJson: false } : formatAssistantReply(msg.body, msg.structuredOutput),
+      [isUser, msg.body, msg.structuredOutput],
     );
 
     // Compute tight bubble width for plain short user messages.
@@ -608,10 +609,16 @@ const MessageRow = memo(
               </>
             ) : (
               <>
-                <AssistantMarkdown
-                  body={replyText}
-                  cacheKey={msg.id ? `assistant-${msg.id}` : undefined}
-                />
+                {isJsonReply ? (
+                  <pre className="overflow-x-auto whitespace-pre rounded-md bg-muted p-3 text-sm">
+                    <code>{replyText}</code>
+                  </pre>
+                ) : (
+                  <AssistantMarkdown
+                    body={replyText}
+                    cacheKey={msg.id ? `assistant-${msg.id}` : undefined}
+                  />
+                )}
                 {isNoOutput && onRetry && (
                   <button
                     type="button"
@@ -639,7 +646,7 @@ const MessageRow = memo(
                       rawText={replyText}
                       visualVariant="assistant"
                     />
-                    {msg.id && onPlay && (
+                    {!isJsonReply && msg.id && onPlay && (
                       <button
                         type="button"
                         onClick={() =>
@@ -792,7 +799,7 @@ export const MessageList = forwardRef<
       const messageWidth = isUserItem
         ? containerWidthPx * USER_BUBBLE_WIDTH_FRACTION
         : containerWidthPx;
-      const text = isUserItem ? item.body : assistantReplyText(item.body);
+      const text = isUserItem ? item.body : assistantReplyText(item.body, item.structuredOutput);
       return estimateMessageHeight(text, messageWidth, {
         hasCode: text.includes('```'),
       });

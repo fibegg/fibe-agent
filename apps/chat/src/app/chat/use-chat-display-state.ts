@@ -30,7 +30,7 @@ export function useChatDisplayState({
         ? messages
         : messages.filter((m) => {
             if ('kind' in m) return false; // pass separator through only when no filter
-            const text = m.role === 'assistant' ? assistantReplyText(m.body ?? '') : m.body;
+            const text = m.role === 'assistant' ? assistantReplyText(m.body ?? '', m.structuredOutput) : m.body;
             return text?.toLowerCase().includes(searchQuery.trim().toLowerCase());
           }),
     [messages, searchQuery]

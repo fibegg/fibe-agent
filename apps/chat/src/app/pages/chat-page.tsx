@@ -200,6 +200,7 @@ export function ChatPage() {
     setMessages,
     messagesLoaded,
     messagesLoadError,
+    loadMessages,
     modelOptions,
     refreshingModels,
     refreshModelOptions,
@@ -685,8 +686,8 @@ export function ChatPage() {
       usage?: { inputTokens: number; outputTokens: number },
       model?: string,
       streamModel?: string | null,
+      structuredOutput?: boolean,
     ) => {
-      const text = finalText?.trim() || t('chat.noOutput');
       const log = activityLogRef.current;
       const storyForApi = log.map(
         ({ id, type, message, timestamp, details, command, path }) => ({
@@ -702,23 +703,28 @@ export function ChatPage() {
           ...(path !== undefined ? { path } : {}),
         }),
       );
-      const modelForMessage = model ?? streamModel ?? undefined;
-      setMessages((m) => [
-        ...m,
-        {
-          role: 'assistant',
-          body: text,
-          created_at: new Date().toISOString(),
-          story: storyForApi,
-          ...(usage ? { usage } : {}),
-          ...(modelForMessage ? { model: modelForMessage } : {}),
-        },
-      ]);
+      if (structuredOutput) {
+        void loadMessages();
+      } else {
+        const text = finalText?.trim() || t('chat.noOutput');
+        const modelForMessage = model ?? streamModel ?? undefined;
+        setMessages((m) => [
+          ...m,
+          {
+            role: 'assistant',
+            body: text,
+            created_at: new Date().toISOString(),
+            story: storyForApi,
+            ...(usage ? { usage } : {}),
+            ...(modelForMessage ? { model: modelForMessage } : {}),
+          },
+        ]);
+      }
       sendRef.current({ action: 'submit_story', story: storyForApi });
       setLastSentMessage(null);
       refetchPlaygrounds();
     },
-    [setMessages, refetchPlaygrounds, activityLogRef, t],
+    [loadMessages, setMessages, refetchPlaygrounds, activityLogRef, t],
   );
 
   const {
@@ -750,9 +756,9 @@ export function ChatPage() {
   );
 
   const handleStreamEndWithTimer = useCallback(
-    (usage?: { inputTokens: number; outputTokens: number }, model?: string) => {
+    (usage?: { inputTokens: number; outputTokens: number }, model?: string, structuredOutput?: boolean) => {
       setWorkingNow(Date.now());
-      handleStreamEnd(usage, model);
+      handleStreamEnd(usage, model, structuredOutput);
     },
     [handleStreamEnd],
   );
@@ -813,6 +819,7 @@ export function ChatPage() {
     handleStreamAbortWithTimer,
     handleConversationDeleted,
     handleProcessingState,
+    loadMessages,
   );
 
   const agentIsStreaming = state === CHAT_STATES.AWAITING_RESPONSE;

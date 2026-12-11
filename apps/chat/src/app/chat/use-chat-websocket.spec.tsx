@@ -138,6 +138,33 @@ describe('useChatWebSocket', () => {
     }
   });
 
+  it('refreshes saved history when the opening snapshot retains a completed structured reply', async () => {
+    const socket: { onopen?: () => void } = {};
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      set onopen(handler: () => void) { socket.onopen = handler; }
+    });
+    vi.mocked(apiRequest).mockResolvedValueOnce(Response.json({
+      isProcessing: false,
+      structuredOutput: true,
+      streamText: '{"count":3}',
+      pendingPrompts: [],
+    }));
+    const onStructuredHistoryRefresh = vi.fn();
+    const wrapper = ({ children }: { children: React.ReactNode }) => <MemoryRouter>{children}</MemoryRouter>;
+    renderHook(() => useChatWebSocket(
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, 'default', undefined, undefined, undefined, onStructuredHistoryRefresh,
+    ), { wrapper });
+
+    await act(async () => { socket.onopen?.(); });
+
+    expect(onStructuredHistoryRefresh).toHaveBeenCalledOnce();
+  });
+
   it('returns state, send, reconnect, interruptAgent, and other expected fields', () => {
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <MemoryRouter>{children}</MemoryRouter>
@@ -1059,6 +1086,31 @@ describe('useChatWebSocket message handlers', () => {
       } as MessageEvent),
     );
     expect(onStreamEnd).toHaveBeenCalledWith(undefined, undefined);
+  });
+
+  it('skips structured JSON even without a stream start and resumes prose on the next turn', () => {
+    const onStreamChunk = vi.fn();
+    const onStreamEnd = vi.fn();
+    renderHook(() => useChatWebSocket(undefined, onStreamChunk, undefined, onStreamEnd), { wrapper });
+    const emit = (data: Record<string, unknown>) => {
+      messageHandler?.(new MessageEvent('message', { data: JSON.stringify(data) }));
+    };
+
+    act(() => {
+      emit({ type: 'stream_chunk', structuredOutput: true, text: '{"count":3}' });
+      emit({ type: 'stream_end', structuredOutput: true, model: 'codex' });
+    });
+    expect(onStreamChunk).not.toHaveBeenCalled();
+    expect(onStreamEnd).toHaveBeenCalledWith(undefined, 'codex', true);
+
+    act(() => {
+      emit({ type: 'stream_start' });
+      emit({ type: 'stream_chunk', text: 'Next answer' });
+      emit({ type: 'stream_end', model: 'codex' });
+    });
+    expect(onStreamChunk).toHaveBeenCalledTimes(1);
+    expect(onStreamChunk).toHaveBeenCalledWith('Next answer');
+    expect(onStreamEnd).toHaveBeenLastCalledWith(undefined, 'codex');
   });
 
   it('handles tool_call, file_created, and other thinking callbacks', async () => {

@@ -200,6 +200,27 @@ describe('MessageList', () => {
     const answer = (text: string, a2uiMessages: unknown[] = []) =>
       JSON.stringify({ version: 2, text, a2uiMessages });
 
+    it('renders the saved structured value as JSON code without interpreting its contents as Markdown', () => {
+      const structuredOutput = { count: 3, label: '**ready**' };
+      const { container } = render(
+        <MessageList
+          messages={[{
+            id: 'structured-assistant',
+            role: 'assistant',
+            body: 'Unused wire text',
+            structuredOutput,
+            created_at: '2025-03-11T17:01:00.000Z',
+          }]}
+          streamingText=""
+          isStreaming={false}
+        />,
+      );
+
+      expect(container.querySelector('pre > code')?.textContent).toBe(JSON.stringify(structuredOutput, null, 2));
+      expect(container.querySelector('strong')).toBeNull();
+      expect(screen.queryByText('Unused wire text')).toBeNull();
+    });
+
     it('renders the answer text as markdown instead of the JSON', () => {
       const { container } = render(
         <MessageList

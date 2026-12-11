@@ -14,12 +14,14 @@ export interface DisplayAnswer {
 export function parseDisplayAnswer(reply: string): DisplayAnswer | null {
   const json = reply.trim();
   if (!json.startsWith('{') || !json.endsWith('}')) return null;
-  let value: unknown;
   try {
-    value = JSON.parse(json);
+    return readDisplayAnswer(JSON.parse(json));
   } catch {
     return null;
   }
+}
+
+function readDisplayAnswer(value: unknown): DisplayAnswer | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { version, text, a2uiMessages } = value as Record<string, unknown>;
   if (
@@ -32,7 +34,16 @@ export function parseDisplayAnswer(reply: string): DisplayAnswer | null {
   return { version, text, a2uiMessages };
 }
 
-/** The Markdown an assistant reply shows and copies: a display answer's `text`, otherwise the reply as written. */
-export function assistantReplyText(reply: string): string {
-  return parseDisplayAnswer(reply)?.text ?? reply;
+export function formatAssistantReply(reply: string, structuredOutput?: unknown) {
+  if (structuredOutput === undefined) {
+    return { text: parseDisplayAnswer(reply)?.text ?? reply, isJson: false };
+  }
+  const displayAnswer = readDisplayAnswer(structuredOutput);
+  return displayAnswer
+    ? { text: displayAnswer.text, isJson: false }
+    : { text: JSON.stringify(structuredOutput, null, 2) ?? reply, isJson: true };
+}
+
+export function assistantReplyText(reply: string, structuredOutput?: unknown): string {
+  return formatAssistantReply(reply, structuredOutput).text;
 }
