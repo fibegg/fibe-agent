@@ -18,11 +18,13 @@ All body fields are optional; scoped routes use the path ID. `text` may be absen
 
 Success: `{ accepted: true, messageId, conversationId?, resolvedPolicy?, executionState?, resolution: "started" | "steered" | "queued", fallbackReason? }`. Only handled immediate steering reports `steered`. When a provider retains the complete steer prompt for its next turn, the queued execution carries no duplicate image/document/audio context; persisted message attachments remain unchanged. A queued steer fallback reports `queued`, with `steer_unsupported_content` for unsupported attachments, `steer_unsupported` when no steer method exists, or `steer_queued` when the provider queues/restarts rather than immediately handling it.
 
-Same request UUID and semantic body replay the original admission identity and resolution without executing again; the existing `executionState` continues to report current execution progress. Identity includes text, conversation, ordered images/documents, busy policy, and any `responseFormat`. The send handler maps a changed body to 409 `REQUEST_ID_CONFLICT`, a stale scope to 409 `STORE_GENERATION_CHANGED`, and an uncertain execution outcome to 409 `REQUEST_OUTCOME_UNKNOWN`. Its exception carries `{ error, messageId? }`. The runtime's global HTTP filter serializes these exceptions as `{ statusCode: 409, message: "Unknown error", error: "ConflictException" }`. Never automatically create a replacement request after a conflict.
+Retry with the saved request UUID, `storeGeneration`, and exact persisted payload. The runtime compares the existing fingerprint of trimmed text, resolved conversation, ordered image and document lists, submitted busy policy, and any `responseFormat` serialized in its original key order. Preserve the payload even if a re-encoded schema would be equivalent. An accepted request normally replays its admission identity and resolution with current `executionState`. A persisted pre-effect `pending` request can still be re-admitted. A settled request is never executed again by a same-ID retry in the retained scope.
+
+For identified sends, after validation and scope resolution, the runtime first checks the supplied generation against the active store (`STORE_GENERATION_CHANGED`). It then checks a matching cached, in-flight, or retained identity for a different fingerprint (`REQUEST_ID_CONFLICT`). With a matching retained fingerprint, a receipt from a different generation than the supplied generation, or one in `outcome_unknown`, uses `REQUEST_OUTCOME_UNKNOWN`. These three names are internal causes. Each produces the same wire body, `{ "statusCode": 409, "message": "Unknown error", "error": "ConflictException" }`, with no request identity or cause in the response. Treat an undifferentiated 409 as a conflict requiring review. Do not guess its cause or automatically resend the delivery with either the same or a new ID.
 
 Other send errors retain their existing statuses and messages: 400 `text is required and must be non-empty` or `Uploaded file not found`, 403 `NEED_AUTH`, 404 `Conversation not found`, and 409 with the busy reason. A guard rejection is 401 `Unauthorized`. DTO validation is 400. The global filter uses `{ statusCode, message, error }` with the exception class name in `error` and the first validation message when the exception contains a message array.
 
-Successful receipts are persisted on existing user messages for as long as that conversation's current history remains; reset/deletion or caller-message cancellation rotates the store generation. In-flight admissions are memory-only and removed on settlement. Only permanent validation rejections (invalid body or unknown uploaded file) are cached in process memory, bounded to the latest 1000 receipts; transient rejections such as busy/auth/conversation availability are re-evaluated on retry; entirely empty HTTP bodies retain their existing immediate 400 validation before admission; eviction or process restart ends their replay retention. Legacy receipts lacking a saved outcome retain existing execution-state recovery behavior.
+Successful receipts are persisted on existing user messages for as long as that conversation's current history remains. Reset and identified queue cancellation rotate the store generation. Deletion removes the active conversation bundle. In-flight admissions are memory-only and removed on settlement. Only permanent validation rejections (invalid body or unknown uploaded file) are cached in process memory, bounded to the latest 1000 receipts; transient rejections such as busy/auth/conversation availability are re-evaluated on retry; entirely empty HTTP bodies retain their existing immediate 400 validation before admission; eviction or process restart ends their replay retention. Legacy receipts lacking a saved outcome retain existing execution-state recovery behavior.
 
 `POST /api/agent/interrupt` or `/api/conversations/:id/agent/interrupt` interrupts the response only; unchanged response. `DELETE /api/conversations/:id/queue/:turnId` cancels queued work; existing response unchanged.
 
@@ -38,34 +40,51 @@ Successful receipts are persisted on existing user messages for as long as that 
 
 ## Request replies
 
-Saved assistant messages add optional `requestId: string`, the canonical lowercase UUID of the identified send that owns the turn. The runtime omits the field when the turn had no identified send, for synthetic notices such as restart recovery, and on legacy messages without attribution. A present field is never `null`. User rows are unchanged. All representations of the saved assistant row use this field, including `/api/conversations/:id/messages` with or without paging, `/api/messages` with or without `conversationId`, and saved messages in `/api/data-privacy/export`. The current `message` WebSocket event carries a user row. `stream_start`, `stream_chunk`, `stream_end`, `structured_output`, `/api/conversations/:id/live`, and `activity_snapshot` carry transient data or activity entries and gain no reply fields. There is no new event or snapshot.
+Saved assistant messages add optional `requestId: string`, the canonical lowercase UUID of the identified send that owns the turn when ownership can be established. The runtime omits the field for turns without an identified owner, uncertain attribution, synthetic notices such as restart recovery, and unlinked legacy messages. A present field is never `null`. User rows are unchanged. All representations of the saved assistant row use this field, including `/api/conversations/:id/messages` with or without paging, `/api/messages` with or without `conversationId`, and saved messages in `/api/data-privacy/export`. The current `message` WebSocket event carries a user row. `stream_start`, `stream_chunk`, `stream_end`, `structured_output`, `/api/conversations/:id/live`, and `activity_snapshot` carry transient data or activity entries and gain no reply fields. There is no new event or snapshot.
 
 A turn's reply is its saved final user-visible assistant message, including a structured answer, the existing no-visible-output response, or a partial response saved when Stop interrupts a turn. If a turn saves multiple assistant messages, its finalization selects the last user-visible assistant answer saved by that turn, excluding tool/activity records and recovery notices. Other assistant rows produced by the same identified turn also carry its `requestId`. Callers use the `replyMessageId` from the state read to select the reply by exact message `id`.
 
-Each handled steer shares the reply of the turn that absorbed it. Several request IDs can therefore resolve to the same `replyMessageId`. The assistant row's `requestId` remains the turn owner's ID, or is omitted if that turn began without an identified send. A steered request can resolve to that row even when the row has no `requestId`. The state read is authoritative for handled steers and for deciding whether a reply is ready.
+A handled steer can share the reply of the exact turn that absorbed it when the runtime confirms the association before that turn finalizes. Several request IDs can therefore resolve to the same `replyMessageId`. The assistant row's `requestId` remains the turn owner's ID and can be absent when that turn began without an identified send. A late acknowledgement or a provider-buffered fallback can leave the steered request without a reply link.
 
 ### Read request state
 
 `GET /api/conversations/:id/requests/:requestId?storeGeneration=<UUID>` uses `AgentAuthGuard`. Pass the explicit conversation ID, the original request UUID (versions 1–8, case-insensitive, normalized to lowercase), and exactly one `storeGeneration` query value, the lowercase v4 UUID from the saved delivery scope. There is no request body. The read uses the active conversation store and does not create a conversation, a generation, or an admission.
 
-200 returns `{ requestId: string, executionState: "pending" | "running" | "completed" | "failed" | "outcome_unknown", replyMessageId: string | null }`. All three keys are required. `replyMessageId` is the reply's saved message ID in this conversation. It is `null` until the reply and the request's association have committed to history, or if the request has no associated reply. `pending`, `running`, and `outcome_unknown` return `null`. `completed` may return `null` for receipts from before reply linking. `failed` returns a reply ID only if the runtime saved a response for that failed turn, such as a partial answer on Stop. A stream event or a history read can become visible before settlement. Readiness requires `completed` and a non-null `replyMessageId` from this read. Fetch or page history and match the exact ID when the caller needs the message body.
+200 returns `{ requestId: string, executionState: "pending" | "running" | "completed" | "failed" | "outcome_unknown", replyMessageId: string | null }`. All three keys are required. `replyMessageId` is the exact ID of a durably saved assistant reply in the active conversation store with a durably saved association to this request. `pending`, `running`, and `outcome_unknown` return `null`. `completed` can return `null` for legacy receipts, cases where attribution is uncertain, or a reply missing from active history. `failed` can include the ID of an attributed partial reply saved while settling an interrupted turn. Fetch or page history and match the exact ID when the caller needs the message body.
 
 400 uses the runtime error envelope with `message: "Invalid requestId"` for a malformed request UUID, or `message: "storeGeneration must be a UUID"` for a missing, repeated, or invalid generation. The guard returns the existing 401 Unauthorized response. 404 `{ "statusCode": 404, "message": "Request not found", "error": "NotFoundException" }` covers a missing conversation, unknown or expired request, a different conversation or generation, and a request without a persisted admission. Both the active store and the receipt must match the supplied generation. 429 and server errors use the existing runtime error handling and carry no request state. A 404 is an unavailable receipt and does not authorize an automatic resend.
 
-Request state and reply associations live in the current conversation history and have no time-based expiry. Reset or deletion makes prior receipts unavailable. Cancelling an identified queued turn removes its user receipt and rotates the store generation. That also invalidates reads pinned to the prior generation for other requests in that store, even when their history rows remain. Validation rejections and in-memory admissions without a stored user row are outside this read. A normal restart with the same history and generation preserves settled states and saved links. An admission still `running` at recovery becomes `outcome_unknown` with a null reply ID and is never automatically executed again. An eligible `pending` request can resume in persisted queue order. Recovery of an old-generation pending receipt does not make it readable with a new generation. A restart notice cannot satisfy a reply lookup.
+Request state and reply associations live in the current conversation history and have no time-based expiry. The read is scoped to the current bundle and generation. After deletion or reset, do not follow the old delivery into a replacement conversation or generation. The existing delete path attempts to stop the session without waiting for its work to finish. Late work can still affect ordinary history or existing execution receipts. Cancelling an identified queued turn removes its user receipt and rotates the store generation. That also invalidates reads pinned to the prior generation for other requests in that store, even when their history rows remain. Validation rejections and admissions that exist only in memory are outside this read.
+
+On restart, the read can use the receipts and links retained in the active history. Default-store hydration can retain a receipt but lose the assistant row when the remote snapshot omits it. A retained terminal receipt in that case can still report its state with a null reply ID. An admission still `running` at recovery becomes `outcome_unknown` and is never automatically executed again. An eligible `pending` request may be re-admitted from saved metadata. Recovery uses saved queue positions and the submitted policy, so it can change the live queue order or turn a formerly queued fallback into a new steer attempt. A receipt from before a generation change remains unavailable to the read. A restart notice cannot satisfy a reply lookup.
 
 ### State transitions
 
 | Case | Request state and reply |
 | --- | --- |
-| Starts at once | Admission persists `pending`, then checkpoints `running` before the provider call. Successful settlement is `completed` with the saved reply ID. The first read may already see `running` or a terminal state. |
-| Queued | Normally `pending` while waiting, then `running` when execution begins. It gets its own reply on success. A steer fallback with `resolution: "queued"` also gets its own reply. If it already crossed the provider-effect checkpoint while attempting to steer, it can read `running` while visibly queued. |
-| Steered | `running` before the provider is asked to steer. Only handled steering uses the absorbing turn's result. It settles with that turn and shares its reply ID, if any. This also applies when an existing queued request is promoted and the provider handles the steer immediately. |
+| Starts at once | Admission persists `pending`, then checkpoints `running` before the provider call. On success with an attributable saved answer, `completed` carries its reply ID after durable settlement. The first read may already see `running` or a terminal state. |
+| Queued | Normally `pending` while waiting, then `running` when execution begins. A separately executed queued request gets its own reply on success. This includes a steer redirected to a normal queue before a provider steer call, when it later runs as its own request. A steer that falls back after the provider takes or buffers the content can be `running` while visibly queued. Its eventual queue entry or the next execution may run with buffered content, so withhold its reply link. |
+| Steered | `running` before the provider is asked to steer. An identified steer with a handled result registered against the absorbing execution before finalization can settle with that execution and share its reply ID. The same rule applies to queue-to-steer promotion. If the result arrives too late or promotion races with drain or removal and the owner is uncertain, the request can remain unresolved or settle with a null reply ID. |
 | Queued request cancelled | A successful queue removal deletes the receipt. The read returns 404. There is no `cancelled` state. If execution won the race and removal reports `removed: false`, read the request normally. |
-| Stop during a run | The interrupt receipt acknowledges the attempt. The request keeps its current state until the turn settles. If the run is interrupted, it settles `failed`, with the partial reply ID if one was saved or `null` otherwise. If the run finishes normally before Stop takes effect, normal completion applies. Stop does not remove other queued requests. |
+| Stop during a run | The interrupt receipt acknowledges the attempt. The request keeps its current state until the turn settles. If the run is interrupted, it settles `failed`, with a reply ID only if an attributed partial was durably saved. If the run finishes normally before Stop takes effect, normal completion applies. Stop does not remove other queued requests. |
 | Run fails | Settles `failed`. A run that saves no assistant reply has a null reply ID. Execution state describes runtime settlement. For example, a direct CLI turn can complete with command error text as its saved answer. |
-| Runtime restarts during a run | A still-`running` receipt becomes `outcome_unknown` with a null reply ID. An already committed settlement with its reply survives. A pre-effect queued admission that is still `pending` in the current generation can run after restart. |
-| Retry with the same request ID | With the original generation and semantic body, replay the existing send admission and its current `executionState`. An eligible persisted `pending` admission may resume after restart. A settled request is never executed again by this retry and keeps its reply ID. A changed body for a retained receipt yields `REQUEST_ID_CONFLICT`. An old generation yields `STORE_GENERATION_CHANGED`. An unknown execution outcome yields `REQUEST_OUTCOME_UNKNOWN`. The existing send statuses and bodies apply. |
+| Runtime restarts during a run | A still-`running` receipt becomes `outcome_unknown` with a null reply ID. A committed settlement can still link if its receipt, association, and reply survive in the active store. A pre-effect queued admission that is still `pending` in the current generation may be re-admitted. |
+| Retry with the same request ID | Retry the exact saved payload and generation under [Sends and Stop response](#sends-and-stop-response). The existing send response can replay admission and current `executionState`. A retained reply link is available through the state read. A supplied generation mismatch, a fingerprint conflict, or a matching retained receipt with an obsolete generation or an unknown outcome all produce the same 409 wire body above. End observation of that delivery on a conflict and leave resending to explicit user review. |
+
+### Runtime requirements
+
+- The request-state read only exposes committed admissions and execution state. An initial receipt that has not committed returns 404. While a state write is pending, return the previous committed state if the receipt and scope remain valid. A failed write never makes its proposed state or reply ID visible through this read.
+- For an attributable settlement, expose the terminal state and its link together after both have committed and the exact assistant row is durably present in the same active store. Use the ID captured by that execution's finalizer. A successful strict flush of unrelated data does not prove that these values committed. If another writer replaced the history, require the exact row and association to still be present in durable history. The guarantee is per request. A crash can leave requests on the same turn with different states, and a retained receipt whose target is now missing returns a null reply ID.
+- A handled steer can link only if its acknowledgement is recorded against the same execution that was active at dispatch, before that execution closes attribution during finalization. Check that the admission still belongs to the steer. If promotion overlaps drain or removal and attribution is uncertain, withhold the link from every candidate execution for that request. Leave late acknowledgements and provider-buffered fallbacks unlinked instead of assigning them to a later turn or blocking finalization. An ordinary queued request that runs separately remains eligible.
+- Before adding any link data, verify that the originating conversation bundle, delivery generation, and admission still match. If a conversation was deleted or reset, that work cannot attribute a reply to a replacement bundle, generation, or reused request UUID. This requirement covers reply attribution and leaves the existing ordinary history and execution state writers outside the change.
+
+### Client observation
+
+Only a current state read for the saved delivery that returns `completed` and a non-null `replyMessageId` allows “Reply ready.” An observed conversation update without that evidence is “Conversation updated.” Send receipts, history rows, and stream or live data alone never trigger “Reply ready.” The runtime sends no push notification or request-settlement event. Use the saved conversation, request ID, and generation on each read and bypass cached responses.
+
+Re-read an unresolved delivery after `stream_end`, on reconnect, on relaunch when a persisted delivery may have been submitted, and when a widget or intent refreshes it. Coalesce overlapping triggers for the same delivery. Allow one read in flight per delivery, with at most three reads per refresh. For `pending`, `running`, or a transient network, 429, or 5xx result, retry after at least one second and then at least three seconds. Honor a longer `Retry-After` when present. Stop when the refresh budget or execution window ends. A later trigger can recheck an otherwise unresolved delivery.
+
+End observation on `completed`, `failed`, or `outcome_unknown`, including a terminal result with a null reply ID. Also end it on 404, a known conversation deletion or generation change, or a send conflict. Never rebind to a different generation or automatically resend based on observation. An auth or input error ends the current refresh. A stream can end before settlement, so an early `pending` or `running` read can need a bounded retry.
 
 ### Compatibility and examples
 
@@ -75,7 +94,7 @@ Only the two history routes (including scoped pages) and the message array in th
 
 Examples use conversation `inbox` and store generation `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`. For example, read `GET https://fibe.example.com/api/conversations/inbox/requests/11111111-1111-4111-8111-111111111111?storeGeneration=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa` for the first request.
 
-Started request, state read while running and after completion, followed by its history response. The same array element shape is used for a page such as `?limit=1`.
+Started request, state read while running and after completion, followed by the newest history page (`?limit=1`, `X-Has-More: true`).
 
 ```json
 {"requestId":"11111111-1111-4111-8111-111111111111","executionState":"running","replyMessageId":null}
@@ -86,7 +105,7 @@ Started request, state read while running and after completion, followed by its 
 ```
 
 ```json
-[{"id":"a1111111-1111-4111-8111-111111111111","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z","requestId":"11111111-1111-4111-8111-111111111111"}]
+[{"id":"a1111111-1111-4111-8111-111111111111","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z","model":"openai-codex","requestId":"11111111-1111-4111-8111-111111111111"}]
 ```
 
 Queued request before it starts and after its own turn completes. A provider-effect steer fallback can return `running` with the same null reply ID while queued.
@@ -99,10 +118,14 @@ Queued request before it starts and after its own turn completes. A provider-eff
 {"requestId":"22222222-2222-4222-8222-222222222222","executionState":"completed","replyMessageId":"a2222222-2222-4222-8222-222222222222"}
 ```
 
-Example send receipt for a request queued after the provider was asked to steer. The later state read resolves this request to its own turn.
+Example scoped send receipt for a provider-buffered steer fallback (201), followed by a state read after the queue entry finishes. The runtime cannot attribute a reply to this request.
 
 ```json
-{"accepted":true,"resolution":"queued","fallbackReason":"steer_queued","messageId":"99999999-9999-4999-8999-999999999999","resolvedPolicy":"steer","executionState":"running"}
+{"accepted":true,"resolution":"queued","fallbackReason":"steer_queued","messageId":"99999999-9999-4999-8999-999999999999","conversationId":"inbox","resolvedPolicy":"steer","executionState":"running"}
+```
+
+```json
+{"requestId":"99999999-9999-4999-8999-999999999999","executionState":"completed","replyMessageId":null}
 ```
 
 Handled steer after the absorbing turn completes. The first request above and the steer select the same assistant row.
@@ -137,7 +160,7 @@ Failed run without a saved reply (200).
 {"requestId":"66666666-6666-4666-8666-666666666666","executionState":"failed","replyMessageId":null}
 ```
 
-State after restart interrupted a run (200), followed by the existing same-ID send retry error (409).
+State after restart interrupted a run (200), followed by the existing same-ID send retry error (409). A supplied generation mismatch and a retained fingerprint conflict return the same 409 body.
 
 ```json
 {"requestId":"77777777-7777-4777-8777-777777777777","executionState":"outcome_unknown","replyMessageId":null}
@@ -166,25 +189,25 @@ Example input and auth errors from the request-state read.
 An unchanged `stream_end` event followed by an unchanged live snapshot of retained stream text. Neither response supplies the persisted reply identity.
 
 ```json
-{"type":"stream_end","conversationId":"inbox","model":"codex","streamId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","revision":4,"structuredOutput":false}
+{"type":"stream_end","conversationId":"inbox","model":"openai-codex","streamId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","revision":4,"structuredOutput":false}
 ```
 
 ```json
 {"conversationId":"inbox","streamId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","revision":4,"isProcessing":false,"streamText":"Here is the result.","structuredOutput":false,"currentActivityId":null,"queuedTurns":0,"queue":[],"startedAt":"2026-12-11T11:59:58.000Z","finishedAt":"2026-12-11T12:00:00.000Z","pendingPrompts":[]}
 ```
 
-`runtime-config` from a supporting runtime and from an older runtime. The older runtime's history is also shown.
+`runtime-config` from a supporting runtime and from an older runtime, both with Codex in exec transport. The older runtime's newest history page is also shown.
 
 ```json
-{"userAvatarUrl":null,"userAvatarBase64":null,"assistantAvatarUrl":null,"assistantAvatarBase64":null,"agentProvider":"codex","agentProviderLabel":"Codex","simplicate":false,"lockChatModel":false,"structuredOutput":false,"requestReplyLink":true}
+{"userAvatarUrl":null,"userAvatarBase64":null,"assistantAvatarUrl":null,"assistantAvatarBase64":null,"agentProvider":"openai-codex","agentProviderLabel":"Codex","simplicate":false,"lockChatModel":false,"structuredOutput":false,"requestReplyLink":true}
 ```
 
 ```json
-{"userAvatarUrl":null,"userAvatarBase64":null,"assistantAvatarUrl":null,"assistantAvatarBase64":null,"agentProvider":"codex","agentProviderLabel":"Codex","simplicate":false,"lockChatModel":false,"structuredOutput":false}
+{"userAvatarUrl":null,"userAvatarBase64":null,"assistantAvatarUrl":null,"assistantAvatarBase64":null,"agentProvider":"openai-codex","agentProviderLabel":"Codex","simplicate":false,"lockChatModel":false,"structuredOutput":false}
 ```
 
 ```json
-[{"id":"a8888888-8888-4888-8888-888888888888","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z"}]
+[{"id":"a8888888-8888-4888-8888-888888888888","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z","model":"openai-codex"}]
 ```
 
 ## Recoverable prompts
