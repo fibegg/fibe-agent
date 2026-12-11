@@ -8,7 +8,8 @@ const dataDir = '/tmp/fibe-image-smoke';
 const password = 'local-image-smoke';
 const legacyBody = 'history retained from the previous runtime';
 
-export async function smokeReleaseImage(image, platform, cliVersion) {
+export async function smokeReleaseImage(image, platform, cliVersion, provider, commands = { run, captureText }) {
+  const { run, captureText } = commands;
   const runtimeSmoke = await readFile(new URL('./runtime-smoke.mjs', import.meta.url));
   await run('docker', ['run', '--rm', '--network', 'none', '--platform', platform, '--entrypoint', 'node', '-i', image, '--input-type=module'], { input: runtimeSmoke });
 
@@ -19,7 +20,7 @@ export async function smokeReleaseImage(image, platform, cliVersion) {
     await mkdir(path.join(fixture, 'default'));
     await chmod(path.join(fixture, 'default'), 0o777);
     await writeFile(path.join(fixture, 'fibe.yml'), [
-      `agentPassword: ${password}`, `dataDir: ${dataDir}`, `cliVersion: '${cliVersion}'`,
+      `agentPassword: ${password}`, `agentProvider: ${JSON.stringify(provider)}`, `dataDir: ${dataDir}`, `cliVersion: '${cliVersion}'`,
       'gemmaRouterEnabled: false', 'fibeSyncEnabled: false', '',
     ].join('\n'));
     await writeFile(path.join(fixture, 'default', 'messages.json'), JSON.stringify([
@@ -28,11 +29,16 @@ export async function smokeReleaseImage(image, platform, cliVersion) {
     container = await captureText('docker', ['create', '--network', 'none', '--platform', platform,
       '-e', `DATA_DIR=${dataDir}`, '-e', 'PORT=3000', image]);
     await run('docker', ['cp', fixture, `${container}:${dataDir}`]);
+    await run('docker', ['cp', path.join(fixture, 'fibe.yml'), `${container}:/app/fibe.yml`]);
     await run('docker', ['start', container]);
     const probe = `
       const base = 'http://127.0.0.1:3000/api';
       const config = await fetch(base + '/runtime-config', { signal: AbortSignal.timeout(2000) });
-      if (!config.ok || (await config.json()).requestReplyLink !== true) process.exit(1);
+      if (!config.ok) process.exit(1);
+      const runtime = await config.json();
+      if (runtime.requestReplyLink !== true || runtime.agentProvider !== ${JSON.stringify(provider)}) process.exit(1);
+      const unauthenticated = await fetch(base + '/conversations/default/messages', { signal: AbortSignal.timeout(2000) });
+      if (unauthenticated.status !== 401) process.exit(1);
       const history = await fetch(base + '/conversations/default/messages', {
         headers: { authorization: 'Bearer ${password}' }, signal: AbortSignal.timeout(2000),
       });
