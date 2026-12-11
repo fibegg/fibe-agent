@@ -9,6 +9,7 @@ export class SequentialJsonWriter {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private writeError: unknown;
   private retired = false;
+  private suspended = false;
 
   constructor(
     private readonly filePath: string,
@@ -20,7 +21,7 @@ export class SequentialJsonWriter {
 
   /** Schedules an immediate chained write or a debounced one. */
   schedule(): void {
-    if (this.retired) return;
+    if (this.retired || this.suspended) return;
     if (this.debounceMs > 0) {
       if (this.debounceTimer !== null) {
         clearTimeout(this.debounceTimer);
@@ -36,6 +37,7 @@ export class SequentialJsonWriter {
 
   /** Put an identified checkpoint in the same writer queue as ordinary snapshots. */
   scheduleCheckpoint(write: () => void): Promise<void> {
+    if (this.retired || this.suspended) return Promise.reject(new Error('Cannot checkpoint a closed store'));
     const checkpoint = this.chain.then(() => {
       if (this.retired) throw new Error('Cannot checkpoint a retired store');
       const pending = this.debounceTimer;
@@ -67,6 +69,16 @@ export class SequentialJsonWriter {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+  }
+
+  quiesce(): Promise<void> {
+    const pending = this.flush();
+    this.suspended = true;
+    return pending;
+  }
+
+  resume(): void {
+    this.suspended = false;
   }
 
   retire(): void {

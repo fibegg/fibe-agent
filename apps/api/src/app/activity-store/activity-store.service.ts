@@ -127,6 +127,14 @@ export class ActivityStoreService implements OnModuleDestroy {
     this.jsonWriter.destroy();
   }
 
+  quiesce(): Promise<void> {
+    return this.jsonWriter.quiesce();
+  }
+
+  resume(): void {
+    this.jsonWriter.resume();
+  }
+
   retire(): void {
     this.jsonWriter.retire();
   }

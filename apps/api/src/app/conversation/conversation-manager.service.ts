@@ -114,7 +114,9 @@ export class ConversationManagerService implements OnModuleDestroy {
 
   onModuleDestroy(): Promise<void> {
     clearTimeout(this.cleanupRetryTimer);
-    return this.indexWriter.flush();
+    return Promise.all([this.indexWriter.flush(), ...[...this.bundles.values()].flatMap(bundle => [
+      bundle.messageStore.onModuleDestroy(), bundle.activityStore.onModuleDestroy(),
+    ])]).then(() => undefined);
   }
 
   list(): ConversationMeta[] {
@@ -278,7 +280,7 @@ export class ConversationManagerService implements OnModuleDestroy {
     const retired = join(parent, `${this.retiredPrefix(id)}${randomUUID()}`);
     let moved = false;
     try {
-      await Promise.all([bundle.messageStore.flush(), bundle.activityStore.flush()]);
+      await Promise.all([bundle.messageStore.quiesce(), bundle.activityStore.quiesce()]);
       bundle.messageStore.invalidateDeliveryGeneration();
       renameSync(dir, retired);
       moved = true;
@@ -308,6 +310,10 @@ export class ConversationManagerService implements OnModuleDestroy {
       this.logger.warn(`Failed to retire conversation ${id}: ${error}`);
       return undefined;
     } finally {
+      if (this.bundles.get(id) === bundle) {
+        bundle.messageStore.resume();
+        bundle.activityStore.resume();
+      }
       this.retiring.delete(id);
     }
   }

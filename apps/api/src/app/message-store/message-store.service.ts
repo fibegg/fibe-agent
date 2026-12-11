@@ -722,16 +722,17 @@ export class MessageStoreService implements OnModuleDestroy {
     return this.checkpoint();
   }
 
-  updateRequestQueueOrder(id: string, queueOrder: number): void {
-    const request = this.indexById.get(id)?.apiRequest;
-    if (!request) return;
-    request.queueOrder = queueOrder;
-    this.jsonWriter.schedule();
-  }
-
   async onModuleDestroy(): Promise<void> {
     await this.jsonWriter.flush();
     this.jsonWriter.destroy();
+  }
+
+  quiesce(): Promise<void> {
+    return this.jsonWriter.quiesce();
+  }
+
+  resume(): void {
+    this.jsonWriter.resume();
   }
 
   retire(): void {

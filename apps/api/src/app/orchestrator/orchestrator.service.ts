@@ -69,6 +69,7 @@ import {
   ConversationManagerService,
   DEFAULT_CONVERSATION_ID,
   INBOX_CONVERSATION_ID,
+  type ConversationBundle,
 } from '../conversation/conversation-manager.service';
 
 export interface OutboundEvent {
@@ -335,8 +336,8 @@ export class OrchestratorService implements OnModuleInit {
     return bundle;
   }
 
-  private finishStreamDeps(ctx: SessionContext, owner?: RequestDelivery): FinishAgentStreamDeps {
-    const { messageStore: fMsg, activityStore: fAct } = this.stores(ctx);
+  private finishStreamDeps(ctx: SessionContext, bundle: ConversationBundle, owner?: RequestDelivery): FinishAgentStreamDeps {
+    const { messageStore: fMsg, activityStore: fAct } = bundle;
     const bcast = (type: string, data?: Record<string, unknown>) =>
       this.sessionRegistry.broadcastToConversation(
         ctx.conversationId,
@@ -1358,7 +1359,7 @@ export class OrchestratorService implements OnModuleInit {
     this.activeRuns.set(ctx, run);
     let streamEnd: Record<string, unknown> | undefined;
     const finishDeps = () => {
-      const deps = this.finishStreamDeps(ctx, replyEligible ? primary : undefined);
+      const deps = this.finishStreamDeps(ctx, bundle, replyEligible ? primary : undefined);
       return { ...deps, send: (type: string, data?: Record<string, unknown>) => {
         if (type === WS_EVENT.STREAM_END) streamEnd = data ?? {};
         else if (isCurrent()) deps.send(type, data);
@@ -1552,7 +1553,7 @@ export class OrchestratorService implements OnModuleInit {
       const streamDeps = {
         send: bcastConv,
         activityStore: rAct,
-        getCurrentActivityId: () => ctx.currentActivityId,
+        getCurrentActivityId: () => isCurrent() ? ctx.currentActivityId : null,
         getReasoningText: () => ctx.reasoningTextAccumulated,
         appendReasoningText: (t: string) => {
           ctx.reasoningTextAccumulated += t;

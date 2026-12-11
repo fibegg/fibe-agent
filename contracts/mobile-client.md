@@ -22,7 +22,7 @@ Retry with the saved request UUID, `storeGeneration`, and exact persisted payloa
 
 For identified sends, after validation and scope resolution, the runtime first checks the supplied generation against the active store (`STORE_GENERATION_CHANGED`). It then checks a matching cached, in-flight, or retained identity for a different fingerprint (`REQUEST_ID_CONFLICT`). With a matching retained fingerprint, a receipt from a different generation than the supplied generation, or one in `outcome_unknown`, uses `REQUEST_OUTCOME_UNKNOWN`. These three names are internal causes. Each produces the same wire body, `{ "statusCode": 409, "message": "Unknown error", "error": "ConflictException" }`, with no request identity or cause in the response. Treat an undifferentiated 409 as a conflict requiring review. Do not guess its cause or automatically resend the delivery with either the same or a new ID.
 
-Other send errors retain their existing statuses and messages: 400 `text is required and must be non-empty` or `Uploaded file not found`, 403 `NEED_AUTH`, 404 `Conversation not found`, and 409 with the busy reason. A guard rejection is 401 `Unauthorized`. DTO validation is 400. The global filter uses `{ statusCode, message, error }` with the exception class name in `error` and the first validation message when the exception contains a message array.
+Other send errors retain their existing statuses and messages: 400 `text is required and must be non-empty` or `Uploaded file not found`, 403 `NEED_AUTH`, 404 `Conversation not found`, and 409 with the busy reason. A guard rejection is 401 `Unauthorized`. DTO validation is 400. Invalid `responseFormat` or a provider or transport that does not support it also returns 400. The `message` explains the validation or support error, and the internal code is omitted. The global filter uses `{ statusCode, message, error }` with the exception class name in `error` and the first validation message when the exception contains a message array.
 
 Successful receipts are persisted on existing user messages for as long as that conversation's current history remains. Reset rotates the store generation. Successful identified queue cancellation removes the receipt and reserves its request UUID against a same-generation retry. Deletion removes the active conversation bundle. In-flight admissions are memory-only and removed on settlement. Only permanent validation rejections (invalid body or unknown uploaded file) are cached in process memory, bounded to the latest 1000 receipts; transient rejections such as busy/auth/conversation availability are re-evaluated on retry; entirely empty HTTP bodies retain their existing immediate 400 validation before admission; eviction or process restart ends their replay retention. Legacy receipts lacking a saved outcome retain existing execution-state recovery behavior.
 
@@ -31,6 +31,12 @@ Successful receipts are persisted on existing user messages for as long as that 
 ## Uploads and history
 
 `POST /api/uploads?conversationId=<id>` multipart file: existing `{ filename }` plus `{ storedFilename, originalFilename, mediaType, size, kind }`, where `kind` is `image` or `document` and `size` is bytes. Existing type policy and 20 MiB limit remain: blocked types are 400 `Unsupported or blocked file type`; oversized multipart files return 413 `{ "statusCode": 413, "message": "FST_REQ_FILE_TOO_LARGE", "error": "PayloadTooLargeException" }`. Download via authenticated `GET /api/uploads/:filename?conversationId=<id>`.
+
+A request with an invalid schema can return this 400 response.
+
+```json
+{"statusCode":400,"message":"schema must be a JSON Schema with type: object","error":"BadRequestException"}
+```
 
 An attachment-only send with a document data URL or a missing upload returns 400.
 
