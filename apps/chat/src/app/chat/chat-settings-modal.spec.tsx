@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ChatSettingsModal } from './chat-settings-modal';
 import { CHAT_STATES } from './chat-state';
 import { API_PATHS } from '@shared/api-paths';
+import { I18nProvider } from '../i18n';
 import { linkedReply, unlinkedReply } from './reply-link.fixtures';
 
 vi.mock('../api-url', () => ({
@@ -73,7 +74,7 @@ describe('ChatSettingsModal', () => {
         createObjectURL.mockClear();
         revokeObjectURL.mockClear();
 
-        fireEvent.click(screen.getByRole('button', { name: /export my data/i }));
+        fireEvent.click(screen.getByRole('button', { name: /export Default conversation data/i }));
 
         await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith(url));
         expect(apiRequest).toHaveBeenCalledWith('/api/data-privacy/export');
@@ -107,7 +108,7 @@ describe('ChatSettingsModal', () => {
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
     await vi.mocked(apiRequest).withImplementation(actual.apiRequest, async () => {
       render(<ChatSettingsModal open={true} isStandalone={true} onClose={vi.fn()} state={CHAT_STATES.AUTHENTICATED} onStartAuth={vi.fn()} onReauthenticate={vi.fn()} onLogout={vi.fn()} />);
-      fireEvent.click(screen.getByRole('button', { name: operation === 'export' ? /export my data/i : /delete my data/i }));
+      fireEvent.click(screen.getByRole('button', { name: operation === 'export' ? /export Default conversation data/i : /delete Default conversation data/i }));
       await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Could not/));
       expect(fetch).toHaveBeenCalledWith(
         url,
@@ -659,7 +660,7 @@ describe('ChatSettingsModal', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /export my data/i }));
+    fireEvent.click(screen.getByRole('button', { name: /export Default conversation data/i }));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledWith(fakeBlob));
     expect(clickSpy).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalled();
@@ -671,33 +672,43 @@ describe('ChatSettingsModal', () => {
     });
   });
 
-  it('handleDeleteData does nothing when user cancels confirm', async () => {
+  it.each([
+    {
+      locale: 'en',
+      exportLabel: 'Export Default conversation data',
+      deleteLabel: 'Delete Default conversation data',
+      confirmation: 'Permanently delete local data for the Default conversation? This action is irreversible.',
+    },
+    {
+      locale: 'uk',
+      exportLabel: 'Експортувати дані розмови Default',
+      deleteLabel: 'Видалити дані розмови Default',
+      confirmation: 'Назавжди видалити локальні дані розмови Default? Ця дія незворотна.',
+    },
+  ])('states the Default privacy scope and respects cancellation in $locale', async ({ locale, exportLabel, deleteLabel, confirmation }) => {
     const { apiRequest } = await import('../api-url');
-    vi.mocked(apiRequest).mockResolvedValue({
-      ok: true,
-      json: async () => ({ state: 'succeeded' }),
-    } as Response);
-    vi.stubGlobal('confirm', vi.fn().mockReturnValue(false));
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirm);
+    localStorage.setItem('chat-locale', locale);
 
     render(
-      <ChatSettingsModal
-        open={true}
-        onClose={vi.fn()}
-        state={CHAT_STATES.AUTHENTICATED}
-        onStartAuth={vi.fn()}
-        onReauthenticate={vi.fn()}
-        onLogout={vi.fn()}
-      />,
+      <I18nProvider>
+        <ChatSettingsModal
+          open
+          isStandalone
+          onClose={vi.fn()}
+          state={CHAT_STATES.AUTHENTICATED}
+          onStartAuth={vi.fn()}
+          onReauthenticate={vi.fn()}
+          onLogout={vi.fn()}
+        />
+      </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /delete my data/i }));
-    const calls = vi.mocked(apiRequest).mock.calls;
-    const deleteCalls = calls.filter(
-      (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
-    );
-    expect(deleteCalls.length).toBe(0);
-    vi.unstubAllGlobals();
-    vi.stubGlobal('__APP_VERSION__', '1.0.0');
+    expect(screen.getByRole('button', { name: exportLabel })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: deleteLabel }));
+    expect(confirm).toHaveBeenCalledWith(confirmation);
+    expect(apiRequest).not.toHaveBeenCalledWith('/api/data-privacy', { method: 'DELETE' });
   });
 
   it('handleDeleteData calls DELETE when user confirms', async () => {
@@ -734,7 +745,7 @@ describe('ChatSettingsModal', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /delete my data/i }));
+    fireEvent.click(screen.getByRole('button', { name: /delete Default conversation data/i }));
     await waitFor(() => expect(deleteCallMade).toBe(true));
     expect(reloadSpy).toHaveBeenCalled();
 

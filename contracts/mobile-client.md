@@ -52,7 +52,7 @@ An attachment-only send with a document data URL or a missing upload returns 400
 
 ## Request replies
 
-Web Settings requests the existing `GET /api/data-privacy/export` and `DELETE /api/data-privacy` routes under the configured Agent base path. The export downloads the response as supplied by the runtime. An export containing an attributed assistant row can look like this.
+Web Settings labels `GET /api/data-privacy/export` and `DELETE /api/data-privacy` as Default conversation actions. The delete confirmation specifies local data for Default, and Settings reloads the chat after a successful response. The export downloads the Default bundle's response as supplied by the runtime. An export containing an attributed assistant row can look like this.
 
 ```json
 {"messages":[{"id":"a1111111-1111-4111-8111-111111111111","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z","model":"openai-codex","requestId":"11111111-1111-4111-8111-111111111111"}],"activities":[],"model":"openai-codex","effort":"low","exported_at":"2026-12-11T12:01:00.000Z","agent_id":"default"}
