@@ -4,6 +4,8 @@ export const API_PATHS = {
   MODEL_OPTIONS: '/api/model-options',
   REFRESH_MODEL_OPTIONS: '/api/model-options/refresh',
   RUNTIME_CONFIG: '/api/runtime-config',
+  DATA_PRIVACY: '/api/data-privacy',
+  DATA_PRIVACY_EXPORT: '/api/data-privacy/export',
   UPLOADS: '/api/uploads',
   PLAYGROUNDS: '/api/playgrounds',
   PLAYGROUNDS_FILE: '/api/playgrounds/file',

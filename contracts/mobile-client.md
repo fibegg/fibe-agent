@@ -40,6 +40,12 @@ Successful receipts are persisted on existing user messages for as long as that 
 
 ## Request replies
 
+Web Settings requests the existing `GET /api/data-privacy/export` and `DELETE /api/data-privacy` routes under the configured Agent base path. The export downloads the response as supplied by the runtime. An export containing an attributed assistant row can look like this.
+
+```json
+{"messages":[{"id":"a1111111-1111-4111-8111-111111111111","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z","model":"openai-codex","requestId":"11111111-1111-4111-8111-111111111111"}],"activities":[],"model":"openai-codex","effort":"low","exported_at":"2026-12-11T12:01:00.000Z","agent_id":"default"}
+```
+
 Saved assistant messages add optional `requestId: string`, the canonical lowercase UUID of the identified send that owns the turn when ownership can be established. The runtime omits the field for turns without an identified owner, uncertain attribution, synthetic notices such as restart recovery, and unlinked legacy messages. A present field is never `null`. User rows are unchanged. All representations of the saved assistant row use this field, including `/api/conversations/:id/messages` with or without paging, `/api/messages` with or without `conversationId`, and saved messages in `/api/data-privacy/export`. The current `message` WebSocket event carries a user row. `stream_start`, `stream_chunk`, `stream_end`, `structured_output`, `/api/conversations/:id/live`, and `activity_snapshot` carry transient data or activity entries and gain no reply fields. There is no new event or snapshot.
 
 A turn's reply is its saved final user-visible assistant message, including a structured answer, the existing no-visible-output response, or a partial response saved when Stop interrupts a turn. The runtime uses the exact assistant row saved by that turn's finalizer, excluding tool and activity records and recovery notices. Callers use the `replyMessageId` from the state read to select the reply by exact message `id`.

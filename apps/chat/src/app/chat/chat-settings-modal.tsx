@@ -298,7 +298,7 @@ export function ChatSettingsModal({
 
   const handleExportData = () => {
     setPrivacyError(null);
-    apiRequest('/data-privacy/export')
+    apiRequest(API_PATHS.DATA_PRIVACY_EXPORT)
       .then((r) => {
         if (!r.ok) throw new Error('Export request failed');
         return r.blob();
@@ -321,7 +321,7 @@ export function ChatSettingsModal({
       return;
     }
     setPrivacyError(null);
-    apiRequest('/data-privacy', { method: 'DELETE' })
+    apiRequest(API_PATHS.DATA_PRIVACY, { method: 'DELETE' })
       .then((r) => {
         if (!r.ok) throw new Error('Delete request failed');
         window.location.reload();

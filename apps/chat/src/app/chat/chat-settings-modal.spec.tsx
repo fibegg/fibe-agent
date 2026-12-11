@@ -76,7 +76,7 @@ describe('ChatSettingsModal', () => {
         fireEvent.click(screen.getByRole('button', { name: /export my data/i }));
 
         await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith(url));
-        expect(apiRequest).toHaveBeenCalledWith('/data-privacy/export');
+        expect(apiRequest).toHaveBeenCalledWith('/api/data-privacy/export');
         expect(createObjectURL.mock.calls[0]?.[0]).toBe(blob);
         const download = click.mock.contexts.at(-1) as HTMLAnchorElement | undefined;
         expect(download?.href).toBe(url);
@@ -92,17 +92,29 @@ describe('ChatSettingsModal', () => {
     }
   });
 
-  it.each(['export', 'delete'])('surfaces non-OK %s instead of claiming success', async (operation) => {
+  it.each([
+    ['export', 'GET', '/agents/first/api/data-privacy/export'],
+    ['delete', 'DELETE', '/agents/first/api/data-privacy'],
+  ])('surfaces a non-OK %s from the deployed privacy route', async (operation, method, url) => {
     const { apiRequest } = await import('../api-url');
+    const actual = await vi.importActual<typeof import('../api-url')>('../api-url');
     const blob = vi.fn();
-    vi.mocked(apiRequest).mockImplementation(async (path) => path.startsWith('/data-privacy')
+    const fetch = vi.fn(async (path: string) => path === url
       ? { ok: false, status: 503, blob } as unknown as Response
-      : { ok: true, json: async () => ({ state: 'succeeded' }) } as Response);
+      : Response.json({ state: 'succeeded' }));
+    vi.stubGlobal('__API_URL__', '/agents/first');
+    vi.stubGlobal('fetch', fetch);
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
-    render(<ChatSettingsModal open={true} isStandalone={true} onClose={vi.fn()} state={CHAT_STATES.AUTHENTICATED} onStartAuth={vi.fn()} onReauthenticate={vi.fn()} onLogout={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: operation === 'export' ? /export my data/i : /delete my data/i }));
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Could not/));
-    expect(blob).not.toHaveBeenCalled();
+    await vi.mocked(apiRequest).withImplementation(actual.apiRequest, async () => {
+      render(<ChatSettingsModal open={true} isStandalone={true} onClose={vi.fn()} state={CHAT_STATES.AUTHENTICATED} onStartAuth={vi.fn()} onReauthenticate={vi.fn()} onLogout={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: operation === 'export' ? /export my data/i : /delete my data/i }));
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Could not/));
+      expect(fetch).toHaveBeenCalledWith(
+        url,
+        expect.objectContaining({ headers: expect.any(Headers), ...(method === 'DELETE' ? { method } : {}) }),
+      );
+      expect(blob).not.toHaveBeenCalled();
+    });
   });
   beforeEach(async () => {
     vi.stubGlobal('__APP_VERSION__', '1.0.0');
