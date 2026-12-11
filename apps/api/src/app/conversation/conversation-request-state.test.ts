@@ -8,7 +8,6 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { createHttpAdapter } from '../../http-adapter';
 import { Test } from '@nestjs/testing';
 import { WS_EVENT } from '@shared/ws-constants';
-import { AppController } from '../app.controller';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
 import { ConfigService } from '../config/config.service';
 import { GlobalHttpExceptionFilter } from '../http-exception.filter';
@@ -73,6 +72,8 @@ describe('Conversation delivery HTTP routes', () => {
       isCurrent: () => messageStore.matchesGeneration(storeGeneration),
     });
 
+    // Load the throttled wildcard controller after Nest's test imports have initialized core.
+    const { AppController } = await import('../app.controller');
     const module = await Test.createTestingModule({
       controllers: [ConversationsController, AppController],
       providers: [
