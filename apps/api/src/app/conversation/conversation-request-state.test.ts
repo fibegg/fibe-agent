@@ -1,10 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ValidationPipe } from '@nestjs/common';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
+import { WS_EVENT } from '@shared/ws-constants';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
 import { ConfigService } from '../config/config.service';
 import { GlobalHttpExceptionFilter } from '../http-exception.filter';
@@ -21,13 +22,14 @@ const obsoleteRequestId = 'aabbccdd-3333-4333-8333-333333333333';
 const unknownRequestId = 'aabbccdd-4444-4444-8444-444444444444';
 const password = 'fixture-agent-password';
 
-describe('GET /api/conversations/:id/requests/:requestId', () => {
+describe('Conversation delivery HTTP routes', () => {
   let app: NestFastifyApplication;
   let dataDir: string;
   let manager: ConversationManagerService;
   let storeGeneration: string;
   let otherGeneration: string;
   let replyMessageId: string;
+  const deletionEffects: unknown[][] = [];
 
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), 'conversation-request-state-'));
@@ -70,7 +72,13 @@ describe('GET /api/conversations/:id/requests/:requestId', () => {
         AgentAuthGuard,
         { provide: ConfigService, useValue: config },
         { provide: ConversationManagerService, useValue: manager },
-        { provide: SessionRegistryService, useValue: {} },
+        {
+          provide: SessionRegistryService,
+          useValue: {
+            broadcast: (event: string, payload: unknown) => deletionEffects.push(['broadcast', event, payload]),
+            destroyConversation: (id: string) => deletionEffects.push(['destroyConversation', id]),
+          },
+        },
         { provide: OrchestratorService, useValue: {} },
         { provide: ProviderTrafficStoreService, useValue: {} },
       ],
@@ -172,5 +180,58 @@ describe('GET /api/conversations/:id/requests/:requestId', () => {
     const res = await get('AAbbCCdd-1111-8111-8111-111111111111');
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ requestId, executionState: 'completed', replyMessageId });
+  });
+
+  describe('DELETE /api/conversations/:id', () => {
+    function deleteConversation(conversationId: string) {
+      return app.getHttpAdapter().getInstance().inject({
+        method: 'DELETE',
+        url: `/api/conversations/${conversationId}`,
+        headers: { authorization: `Bearer ${password}` },
+      });
+    }
+
+    test('broadcasts deletion and ends the session after the manager succeeds', async () => {
+      const { id } = manager.createWithId('delete-success');
+      deletionEffects.length = 0;
+      const deleteFromManager = manager.delete.bind(manager);
+      const deleteSpy = spyOn(manager, 'delete').mockImplementation((conversationId) => {
+        const ok = deleteFromManager(conversationId);
+        deletionEffects.push(['manager returned', conversationId, ok]);
+        return ok;
+      });
+      try {
+        const res = await deleteConversation(id);
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toEqual({ ok: true });
+        expect(manager.get(id)).toBeUndefined();
+        expect(deletionEffects).toEqual([
+          ['manager returned', id, true],
+          ['broadcast', WS_EVENT.CONVERSATION_DELETED, { id }],
+          ['destroyConversation', id],
+        ]);
+      } finally {
+        deleteSpy.mockRestore();
+      }
+    });
+
+    test('returns failure without broadcasting deletion or ending the session if invalidation fails', async () => {
+      const { id } = manager.createWithId('delete-failure');
+      const bundle = manager.get(id)!;
+      deletionEffects.length = 0;
+      const invalidate = spyOn(bundle.messageStore, 'invalidateDeliveryGeneration').mockImplementationOnce(() => {
+        throw new Error('injected invalidation failure');
+      });
+      try {
+        const res = await deleteConversation(id);
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toEqual({ ok: false });
+        expect(invalidate).toHaveBeenCalledTimes(1);
+        expect(manager.get(id)).toBe(bundle);
+        expect(deletionEffects).toEqual([]);
+      } finally {
+        invalidate.mockRestore();
+      }
+    });
   });
 });
