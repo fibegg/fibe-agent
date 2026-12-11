@@ -18,14 +18,14 @@ systemPrompt: |
 
 dataDir: /app/data
 sessionDir: /app/data/42/.claude
-hostRootDomain: my-host.fibe.gg
+hostRootDomain: my-host.example.com
 
 fibeSyncEnabled: true
 
 postInitScript: |
   cd /app/data/42/claude_workspace
   git config --global user.name "Fibe Agent"
-  git config --global user.email "agent@fibe.gg"
+  git config --global user.email "agent@example.com"
 
 # Files written to SESSION_DIR at startup. Keys are filenames.
 agentCredentials:
@@ -62,7 +62,7 @@ mcpConfig:
         - core
       env:
         FIBE_API_KEY: fibe_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-        FIBE_DOMAIN: fibe.gg
+        FIBE_DOMAIN: fibe.example.com
     docker:
       command: uvx
       args:
@@ -79,8 +79,8 @@ userAvatarUrl: https://avatars.githubusercontent.com/u/12345678
 assistantAvatarBase64: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
 lockChatModel: false
 
-corsOrigins: 'https://fibe.gg https://*.fibe.gg'
-frameAncestors: 'https://fibe.gg https://*.fibe.gg'
+corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
+frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'
 
 gemmaRouterEnabled: false
 ollamaUrl: http://localhost:11434

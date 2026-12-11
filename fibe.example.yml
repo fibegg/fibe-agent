@@ -96,7 +96,7 @@
 #   mcpServers:
 #     # Remote MCP server with auth
 #     fibe:
-#       serverUrl: https://fibe.gg
+#       serverUrl: https://fibe.example.com
 #       authHeader: "Bearer ${env:FIBE_API_KEY}"
 #
 #     # Remote MCP server without auth
