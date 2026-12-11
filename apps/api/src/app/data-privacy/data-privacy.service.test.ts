@@ -1,13 +1,27 @@
 import { describe, test, expect, beforeEach, vi } from 'bun:test';
 import { DataPrivacyService } from './data-privacy.service';
 import { ConfigService } from '../config/config.service';
-import { MessageStoreService } from '../message-store/message-store.service';
+import { MessageStoreService, type StoredMessage } from '../message-store/message-store.service';
 import { ActivityStoreService } from '../activity-store/activity-store.service';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 import * as fs from 'node:fs';
 
 describe('DataPrivacyService', () => {
+  const requestId = 'aabbccdd-1111-4111-8111-111111111111';
+  const created_at = '2026-12-09T00:00:00.000Z';
+  const apiRequest = {
+    fingerprint: 'fixture', text: 'prompt', busyPolicy: 'reject', state: 'completed',
+  } as const;
+  const user = { id: requestId, role: 'user', body: 'prompt', created_at, apiRequest } as const;
+  const legacy = { id: 'legacy', role: 'assistant', body: 'older reply', created_at } as const;
+  const linked = { id: 'linked', role: 'assistant', body: 'reply', created_at, model: 'mock' } as const;
+  const history: StoredMessage[] = [
+    { ...user, apiRequest: { ...apiRequest, replyMessageId: linked.id } },
+    legacy,
+    { ...linked, replyRequestId: requestId },
+  ];
+
   let service: DataPrivacyService;
   let mockConfig: unknown;
   let mockMessageStore: unknown;
@@ -23,7 +37,7 @@ describe('DataPrivacyService', () => {
       getConversationDataDir: vi.fn().mockReturnValue('/mock/data/dir'),
     };
     mockMessageStore = {
-      all: vi.fn().mockReturnValue([{ id: 'msg1' }]),
+      all: vi.fn().mockReturnValue(history),
       clear: vi.fn(),
     };
     mockActivityStore = {
@@ -48,7 +62,9 @@ describe('DataPrivacyService', () => {
 
   test('exportData returns consolidated JSON state', () => {
     const data = service.exportData();
-    expect(data.messages).toEqual([{ id: 'msg1' }]);
+    expect(data.messages).toEqual([user, legacy, { ...linked, requestId }]);
+    expect(history[0].apiRequest?.replyMessageId).toBe(linked.id);
+    expect(history[2].replyRequestId).toBe(requestId);
     expect(data.activities).toEqual([{ id: 'act1' }]);
     expect(data.model).toBe('mock-model');
     expect(data.effort).toBe('high');

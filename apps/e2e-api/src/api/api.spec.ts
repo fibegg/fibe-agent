@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { waitForPortOpen, killPort } from '@nx/node/utils';
 import { API_BASE_URL, host } from '../support/test-setup';
 
@@ -255,5 +256,57 @@ describe('API e2e', () => {
     ]);
     expect(assistantBody).toContain('PROMPT:');
     expect(assistantBody).toContain('Verify prompt boundary from e2e');
+  });
+
+  test('reads the exact saved reply and preserves the filtered send conflict', async () => {
+    const conversationId = `reply-e2e-${randomUUID()}`;
+    const requestId = randomUUID();
+    const token = await login();
+    const headers = { authorization: `Bearer ${token}` };
+    const post = (path: string, body: unknown) =>
+      api(path, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const create = await post('/api/conversations', { id: conversationId, title: 'Linked reply E2E' });
+    expect(create.status).toBe(201);
+    const scope = await api(`/api/agent/status?deliveryScope=true&conversationId=${conversationId}`, { headers });
+    expect(scope.status).toBe(200);
+    const { deliveryScope } = await scope.json() as { deliveryScope: { storeGeneration: string } };
+    expect(deliveryScope).toEqual({ accepted: true, conversationId, storeGeneration: expect.any(String) });
+
+    const { storeGeneration } = deliveryScope;
+    const conversationPath = `/api/conversations/${conversationId}`;
+    const sendPath = `${conversationPath}/agent/send-message`;
+    const payload = { text: 'Verify the saved reply link', requestId, storeGeneration };
+    const send = await post(sendPath, payload);
+    expect(send.status).toBe(201);
+    expect(await send.json()).toMatchObject({ accepted: true, messageId: requestId, resolution: 'started' });
+
+    const statePath = `${conversationPath}/requests/${requestId}?storeGeneration=${storeGeneration}`;
+    type RequestState = { requestId: string; executionState: string; replyMessageId: string | null };
+    let state: RequestState | undefined;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const read = await api(statePath, { headers });
+      expect(read.status).toBe(200);
+      state = await read.json() as RequestState;
+      if (state.executionState !== 'pending' && state.executionState !== 'running') break;
+      await Bun.sleep(100);
+    }
+    expect(state).toEqual({ requestId, executionState: 'completed', replyMessageId: expect.any(String) });
+
+    const history = await api(`${conversationPath}/messages`, { headers });
+    expect(history.status).toBe(200);
+    const messages = await history.json() as Array<{ id: string; role: string; body: string; requestId?: string }>;
+    const reply = messages.find((message) => message.id === state?.replyMessageId);
+    expect(reply).toMatchObject({ role: 'assistant', requestId, body: expect.stringContaining(payload.text) });
+    expect(reply).not.toHaveProperty('replyRequestId');
+
+    const conflict = await post(sendPath, { ...payload, text: 'Attempt to reuse the request ID' });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({
+      statusCode: 409, message: 'Unknown error', error: 'ConflictException',
+    });
   });
 });

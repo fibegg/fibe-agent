@@ -47,4 +47,25 @@ describe('GET /api/messages', () => {
     expect(() => messages.getAll('inbox')).toThrow(NotFoundException);
     expect(() => messages.getAll(['inbox', 'default'])).toThrow(BadRequestException);
   });
+
+  test('projects assistant reply links in both default and explicit history', () => {
+    const requestId = 'aabbccdd-1111-4111-8111-111111111111';
+    const apiRequest = {
+      fingerprint: 'fixture', text: 'prompt', busyPolicy: 'reject', state: 'completed',
+    } as const;
+    const user = { ...message(requestId), apiRequest };
+    const legacy = { ...message('legacy'), role: 'assistant' } as const;
+    const linked = { ...message('linked'), role: 'assistant', model: 'mock' } as const;
+    const history: StoredMessage[] = [
+      { ...user, apiRequest: { ...apiRequest, replyMessageId: linked.id } },
+      legacy,
+      { ...linked, replyRequestId: requestId },
+    ];
+    const messages = controller(history, history);
+    const expected = [user, legacy, { ...linked, requestId }];
+    expect(messages.getAll()).toEqual(expected);
+    expect(messages.getAll('inbox')).toEqual(expected);
+    expect(history[0].apiRequest?.replyMessageId).toBe(linked.id);
+    expect(history[2].replyRequestId).toBe(requestId);
+  });
 });

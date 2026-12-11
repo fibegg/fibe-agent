@@ -10,16 +10,24 @@ import { ProviderTrafficStoreService } from '../provider-traffic/provider-traffi
 import { ConfigService } from '../config/config.service';
 import { AgentAuthGuard } from '../auth/agent-auth.guard';
 import { GlobalHttpExceptionFilter } from '../http-exception.filter';
-import { enrichMessagesWithActivityUsage } from '../messages/enrich-messages-with-usage';
-import type { StoredMessage } from '../message-store/message-store.service';
+import type { PublicMessage, StoredMessage } from '../message-store/message-store.service';
 import type { StoredActivityEntry } from '../activity-store/activity-store.service';
 
-const messages: StoredMessage[] = [
-  { id: 'm1', role: 'user', body: 'one', created_at: '2026-11-15T10:00:00.000Z' },
-  { id: 'm2', role: 'assistant', body: 'two', created_at: '2026-11-15T10:00:01.000Z', activityId: 'a2' },
-  { id: 'm3', role: 'user', body: 'three', created_at: '2026-11-15T10:00:02.000Z' },
-  { id: 'm4', role: 'assistant', body: 'four', created_at: '2026-11-15T10:00:03.000Z', activityId: 'a4' },
-  { id: 'm5', role: 'user', body: 'five', created_at: '2026-11-15T10:00:04.000Z' },
+const requestId = 'aabbccdd-1111-4111-8111-111111111111';
+const oldest: PublicMessage = { id: 'm1', role: 'user', body: 'one', created_at: '2026-11-15T10:00:00.000Z' };
+const legacy: PublicMessage = { id: 'm2', role: 'assistant', body: 'two', created_at: '2026-11-15T10:00:01.000Z', activityId: 'a2' };
+const userReceipt = {
+  id: 'm3', role: 'user', body: 'three', created_at: '2026-11-15T10:00:02.000Z',
+  apiRequest: { fingerprint: 'fixture', text: 'three', busyPolicy: 'reject', state: 'completed' },
+} satisfies PublicMessage;
+const attributed: PublicMessage = { id: 'm4', role: 'assistant', body: 'four', created_at: '2026-11-15T10:00:03.000Z', activityId: 'a4' };
+const latest: PublicMessage = { id: 'm5', role: 'user', body: 'five', created_at: '2026-11-15T10:00:04.000Z' };
+const history: StoredMessage[] = [
+  oldest,
+  legacy,
+  { ...userReceipt, apiRequest: { ...userReceipt.apiRequest, replyMessageId: attributed.id } },
+  { ...attributed, replyRequestId: requestId },
+  latest,
 ];
 
 const activities: StoredActivityEntry[] = [
@@ -32,7 +40,7 @@ describe('GET /api/conversations/:id/messages paging', () => {
 
   beforeAll(async () => {
     const bundle = {
-      messageStore: { all: () => messages },
+      messageStore: { all: () => history },
       activityStore: { all: () => activities },
     };
     const module = await Test.createTestingModule({
@@ -71,9 +79,13 @@ describe('GET /api/conversations/:id/messages paging', () => {
   test('without parameters returns the full enriched history and no paging header', async () => {
     const res = await get();
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual(
-      JSON.parse(JSON.stringify(enrichMessagesWithActivityUsage(messages, activities))),
-    );
+    expect(res.body).toBe(JSON.stringify([
+      oldest,
+      { ...legacy, usage: activities[0].usage },
+      userReceipt,
+      { ...attributed, requestId, usage: activities[1].usage },
+      latest,
+    ]));
     expect(res.headers['x-has-more']).toBeUndefined();
   });
 
@@ -93,7 +105,7 @@ describe('GET /api/conversations/:id/messages paging', () => {
   test('before with limit returns the messages immediately before that message', async () => {
     const res = await get('?before=m4&limit=2');
     expect(res.statusCode).toBe(200);
-    expect(ids(res.json())).toEqual(['m2', 'm3']);
+    expect(res.json()).toEqual([{ ...legacy, usage: activities[0].usage }, userReceipt]);
     expect(res.headers['x-has-more']).toBe('true');
 
     const oldest = await get('?before=m3&limit=5');
@@ -105,17 +117,16 @@ describe('GET /api/conversations/:id/messages paging', () => {
     expect(none.headers['x-has-more']).toBe('false');
   });
 
-  test('enriches only the returned slice with activity usage', async () => {
+  test('projects and enriches only the returned slice', async () => {
     const res = await get('?limit=2');
-    const body = res.json() as Array<StoredMessage & { usage?: unknown }>;
-    expect(body).toEqual([
-      { ...messages[3], usage: { inputTokens: 4, outputTokens: 40 } },
-      messages[4],
+    expect(res.json()).toEqual([
+      { ...attributed, requestId, usage: { inputTokens: 4, outputTokens: 40 } },
+      latest,
     ]);
 
     const earlier = await get('?before=m3&limit=1');
     expect(earlier.json()).toEqual([
-      { ...messages[1], usage: { inputTokens: 2, outputTokens: 20 } },
+      { ...legacy, usage: { inputTokens: 2, outputTokens: 20 } },
     ]);
   });
 
