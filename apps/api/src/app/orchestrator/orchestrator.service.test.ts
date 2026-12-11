@@ -883,6 +883,42 @@ describe('OrchestratorService', () => {
         expectDurableReply(replacementStore, requestId, replacementGeneration, replacementReply, requestId, 'completed', directory);
       });
     }
+
+    test('restart keeps settled links, marks interrupted running work unknown, and re-admits pending work', async () => {
+      const first = await createOrchestrator(undefined, { realConversationManager: true });
+      const generation = first.messageStore.deliveryGeneration();
+      const settled = randomUUID();
+      const interrupted = randomUUID();
+      const pending = randomUUID();
+      spyOn(first.ctx.strategy, 'executePromptStreaming')
+        .mockImplementation(async (_p, _m, chunk) => { chunk('settled before restart'); });
+      expect((await sendIdentified(first, settled, generation, 'settled')).accepted).toBe(true);
+      await first.waitForBackgroundTasks();
+      const settledReply = expectDurableReply(first.messageStore, settled, generation, 'settled before restart');
+      first.ctx.isAuthenticated = true;
+      first.ctx.isProcessing = true;
+      expect((await sendIdentified(first, interrupted, generation, 'interrupted', 'queue')).resolution).toBe('queued');
+      expect((await sendIdentified(first, pending, generation, 'recoverable', 'queue')).resolution).toBe('queued');
+      await first.messageStore.updateRequestState(interrupted, 'running');
+      first.conversationManager.markTurnStarted('default', interrupted);
+      expectState(first.messageStore, interrupted, generation, 'running');
+      expectState(first.messageStore, pending, generation, 'pending');
+      await first.dispose();
+
+      const restarted = await createOrchestrator(undefined, { realConversationManager: true });
+      await restarted.waitForBackgroundTasks();
+      expect(restarted.strategyCalls.map((call) => call.prompt)).toEqual(['recoverable']);
+      expectState(restarted.messageStore, interrupted, generation, 'outcome_unknown');
+      expect(await sendIdentified(restarted, interrupted, generation, 'interrupted', 'queue')).toMatchObject({
+        accepted: false, error: 'REQUEST_OUTCOME_UNKNOWN',
+      });
+      expectDurableReply(restarted.messageStore, settled, generation, settledReply);
+      expectDurableReply(restarted.messageStore, pending, generation, 'test response');
+      const notice = restarted.messageStore.all().find((row) => row.body === INTERRUPTED_TURN_NOTICE);
+      expect(notice?.role).toBe('assistant');
+      expect(toPublicMessage(notice!)).not.toHaveProperty('requestId');
+      expect(restarted.strategyCalls).toHaveLength(1);
+    });
   });
 
   test('turn marker is written at turn start and removed on success', async () => {

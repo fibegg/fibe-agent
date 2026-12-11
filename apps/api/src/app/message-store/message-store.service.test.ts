@@ -1,17 +1,19 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { MessageStoreService } from './message-store.service';
+import { MessageStoreService, toPublicMessage, type StoredApiRequest, type StoredMessage } from './message-store.service';
 import { DataPrivacyService } from '../data-privacy/data-privacy.service';
 
 describe('MessageStoreService', () => {
   let dataDir: string;
   let services: MessageStoreService[];
 
-  function makeService() {
+  function makeService(directory = dataDir) {
     const config = {
-      getConversationDataDir: () => dataDir,
+      getConversationDataDir: () => directory,
       getEncryptionKey: () => undefined,
     };
     const service = new MessageStoreService(config as never);
@@ -27,6 +29,236 @@ describe('MessageStoreService', () => {
   afterEach(async () => {
     await Promise.all(services.map((service) => service.onModuleDestroy()));
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  describe('committed request state', () => {
+    function admit(store: MessageStoreService, generation: string, text: string) {
+      const id = randomUUID();
+      const metadata: StoredApiRequest = {
+        storeGeneration: generation, text, fingerprint: text, busyPolicy: 'queue', state: 'pending',
+      };
+      store.add('user', text, undefined, undefined, undefined, { id, metadata });
+      return { id, metadata };
+    }
+
+    function expectState(
+      store: MessageStoreService,
+      id: string,
+      generation: string,
+      executionState: StoredApiRequest['state'],
+      replyMessageId: string | null = null,
+    ) {
+      expect(store.getCommittedRequestState(id, generation)).toEqual({
+        requestId: id.toLowerCase(), executionState, replyMessageId,
+      });
+    }
+
+    function durableHistory(directory = dataDir): StoredMessage[] {
+      return JSON.parse(readFileSync(join(directory, 'messages.json'), 'utf8'));
+    }
+
+    function expectCompleted(
+      store: MessageStoreService,
+      generation: string,
+      id: string,
+      reply: StoredMessage,
+      directory = dataDir,
+    ) {
+      expectState(store, id, generation, 'completed', reply.id);
+      const history = durableHistory(directory);
+      expect(history.find((row) => row.id === id.toLowerCase())?.apiRequest).toMatchObject({
+        state: 'completed', storeGeneration: generation, replyMessageId: reply.id,
+      });
+      expect(reply.role).toBe('assistant');
+      expect(history.find((row) => row.id === reply.id)).toEqual(reply);
+    }
+
+    function pauseWrite(store: MessageStoreService, afterRename: boolean, failure?: Error) {
+      const writer = store['jsonWriter'] as unknown as { writeAtomically(data: string): Promise<void> };
+      const write = writer.writeAtomically.bind(writer);
+      const paused = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const spy = spyOn(writer, 'writeAtomically').mockImplementationOnce(async (data) => {
+        if (afterRename) await write(data);
+        paused.resolve();
+        await release.promise;
+        if (failure) throw failure;
+        if (!afterRename) await write(data);
+      });
+      return { paused: paused.promise, release: release.resolve, restore: () => spy.mockRestore() };
+    }
+
+    test('an admission is invisible until its initial write is acknowledged', async () => {
+      const store = makeService();
+      expect(store.getCommittedRequestState(randomUUID(), randomUUID())).toBeUndefined();
+      expect(existsSync(join(dataDir, 'messages.json'))).toBe(false);
+      expect(existsSync(join(dataDir, 'message-store-generation.json'))).toBe(false);
+      const generation = store.deliveryGeneration();
+      const request = admit(store, generation, 'first admission');
+      const hold = pauseWrite(store, true);
+      const admission = store.flush(true);
+      try {
+        await hold.paused;
+        expect(durableHistory().some((row) => row.id === request.id)).toBe(true);
+        expect(store.getById(request.id)?.apiRequest).toBe(request.metadata);
+        expect(store.getCommittedRequestState(request.id, generation)).toBeUndefined();
+      } finally {
+        hold.release();
+        await admission;
+        hold.restore();
+      }
+      expectState(store, request.id.toUpperCase(), generation, 'pending');
+      expect(store.getCommittedRequestState(request.id, randomUUID())).toBeUndefined();
+    });
+
+    for (const outcome of ['commit', 'fail'] as const) {
+      test(`a paused settlement exposes only the previous checkpoint until ${outcome}`, async () => {
+        const store = makeService();
+        const generation = store.deliveryGeneration();
+        const request = admit(store, generation, 'one execution');
+        await store.flush(true);
+        await store.updateRequestState(request.id, 'running');
+        const reply = store.add('assistant', 'exact reply', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
+        const failure = outcome === 'fail' ? new Error('injected publication failure') : undefined;
+        const hold = pauseWrite(store, true, failure);
+        const settlement = store.updateRequestState(request.id, 'completed', {
+          request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
+        }).then(() => undefined, (error: unknown) => error);
+        try {
+          await hold.paused;
+          expect(durableHistory().find((row) => row.id === request.id)?.apiRequest?.replyMessageId).toBe(reply.id);
+          expectState(store, request.id, generation, 'running');
+        } finally {
+          hold.release();
+          await settlement;
+          hold.restore();
+        }
+        expect(await settlement).toBe(failure);
+        if (failure) {
+          expectState(store, request.id, generation, 'running');
+          expect(request.metadata.state).toBe('running');
+          expect(request.metadata.replyMessageId).toBeUndefined();
+          store.add('assistant', 'unrelated flush');
+          await store.flush(true);
+          expectState(store, request.id, generation, 'running');
+          expect(durableHistory().find((row) => row.id === request.id)?.apiRequest?.replyMessageId).toBeUndefined();
+        } else {
+          expectCompleted(store, generation, request.id, reply);
+        }
+      });
+    }
+
+    test('a crash snapshot between shared-turn settlements keeps only acknowledged associations', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const owner = admit(store, generation, 'owner');
+      const firstSteer = admit(store, generation, 'first steer');
+      const secondSteer = admit(store, generation, 'second steer');
+      const requests = [owner, firstSteer, secondSteer];
+      await store.flush(true);
+      for (const request of requests) await store.updateRequestState(request.id, 'running');
+      const reply = store.add('assistant', 'shared answer', undefined, undefined, undefined, undefined, undefined, undefined, owner.id);
+      const settle = ({ id, metadata }: typeof owner) => store.updateRequestState(id, 'completed', {
+        request: metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
+      });
+      await settle(owner);
+      expectCompleted(store, generation, owner.id, reply);
+      const hold = pauseWrite(store, false);
+      const firstSettlement = settle(firstSteer);
+      try {
+        await hold.paused;
+        const crashDirectory = join(dataDir, 'crash-snapshot');
+        mkdirSync(crashDirectory);
+        for (const file of ['messages.json', 'message-store-generation.json']) {
+          copyFileSync(join(dataDir, file), join(crashDirectory, file));
+        }
+        const reopened = makeService(crashDirectory);
+        expectCompleted(reopened, generation, owner.id, reply, crashDirectory);
+        for (const steer of [firstSteer, secondSteer]) {
+          expectState(store, steer.id, generation, 'running');
+          expectState(reopened, steer.id, generation, 'running');
+          expect(reopened.getById(steer.id)?.apiRequest?.replyMessageId).toBeUndefined();
+        }
+      } finally {
+        hold.release();
+        await firstSettlement;
+        hold.restore();
+      }
+      expectCompleted(store, generation, firstSteer.id, reply);
+      expectState(store, secondSteer.id, generation, 'running');
+      await settle(secondSteer);
+      for (const request of requests) expectCompleted(store, generation, request.id, reply);
+      expect(toPublicMessage(reply).requestId).toBe(owner.id);
+    });
+
+    test('a settlement is not acknowledged after its directory fsync fails with EIO', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const request = admit(store, generation, 'directory failure');
+      await store.flush(true);
+      await store.updateRequestState(request.id, 'running');
+      const reply = store.add('assistant', 'reply with failed directory sync');
+      const syncError = Object.assign(new Error('injected directory fsync failure'), { code: 'EIO' });
+      const open = fsPromises.open;
+      let failedSyncs = 0;
+      const directorySync = spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === dataDir && args[1] === 'r') {
+          spyOn(handle, 'sync').mockImplementationOnce(async () => {
+            failedSyncs += 1;
+            throw syncError;
+          });
+        }
+        return handle;
+      });
+      try {
+        await Promise.allSettled([store.updateRequestState(request.id, 'completed', {
+          request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
+        })]);
+        expect(failedSyncs).toBe(1);
+        expectState(store, request.id, generation, 'running');
+      } finally {
+        directorySync.mockRestore();
+      }
+    });
+
+    test('hydration can retain a receipt without its exact reply even if another answer has the same body', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const request = admit(store, generation, 'hydrate this');
+      await store.flush(true);
+      await store.updateRequestState(request.id, 'running');
+      const reply = store.add('assistant', 'same text', undefined, undefined, undefined, undefined, undefined, undefined, request.id);
+      await store.updateRequestState(request.id, 'completed', {
+        request: request.metadata, message: reply, isCurrent: () => store.matchesGeneration(generation),
+      });
+      expectCompleted(store, generation, request.id, reply);
+
+      const hydratingWriter = makeService();
+      const decoy: StoredMessage = { ...reply, id: randomUUID(), replyRequestId: randomUUID() };
+      hydratingWriter.hydrate([decoy]);
+      await hydratingWriter.flush(true);
+      const reopened = makeService();
+      expect(store.getById(reply.id)).toBe(reply);
+      expect(reopened.getById(reply.id)).toBeUndefined();
+      expect(reopened.getById(decoy.id)).toEqual(decoy);
+      for (const reader of [store, hydratingWriter, reopened]) {
+        expect(reader.getById(request.id)?.apiRequest?.replyMessageId).toBe(reply.id);
+        expectState(reader, request.id, generation, 'completed');
+      }
+    });
+
+    test('legacy terminal receipts and unattributed rows remain readable without inventing a link', async () => {
+      const store = makeService();
+      const generation = store.deliveryGeneration();
+      const request = admit(store, generation, 'legacy request');
+      request.metadata.state = 'completed';
+      const legacy = store.add('assistant', 'legacy answer');
+      await store.flush(true);
+      const reopened = makeService();
+      expectState(reopened, request.id, generation, 'completed');
+      expect(toPublicMessage(reopened.getById(legacy.id)!)).toEqual(legacy);
+    });
   });
 
   test('attachment metadata survives history reload without synthesizing metadata for legacy records', async () => {
