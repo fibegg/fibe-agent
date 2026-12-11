@@ -1,12 +1,17 @@
 import { readFileSync } from 'node:fs';
-import { open, rename, unlink } from 'node:fs/promises';
+import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { encryptData } from '../crypto/crypto.util';
 
 type PrepareCheckpoint = () => (() => void) | undefined;
 type PendingSnapshot = { data: string };
-type Publication = { committed?: string; pending: Set<PendingSnapshot>; failed?: string };
+type Publication = {
+  committed?: string;
+  pending: Set<PendingSnapshot>;
+  initializing?: Promise<void>;
+  failed?: string;
+};
 
 /** Serializes atomic JSON writes, optionally coalescing them behind a debounce. */
 export class SequentialJsonWriter {
@@ -58,11 +63,14 @@ export class SequentialJsonWriter {
   /** Reads the active file, keeping its prior version visible until a tracked replacement is acknowledged. */
   readCommittedContents(): string | undefined {
     const data = this.readContents();
-    const publication = SequentialJsonWriter.publications.get(this.filePath);
-    if (data !== undefined && publication &&
+    const publications = SequentialJsonWriter.publications;
+    const publication = publications.get(this.filePath);
+    if (!publication || publication.initializing) return data;
+    if (data !== undefined &&
         (publication.failed === data || [...publication.pending].some(snapshot => snapshot.data === data))) {
       return publication.committed;
     }
+    if (publication.pending.size === 0) publications.delete(this.filePath);
     return data;
   }
 
@@ -101,14 +109,12 @@ export class SequentialJsonWriter {
 
   private async publishTracked(data: string): Promise<void> {
     const publications = SequentialJsonWriter.publications;
-    const publication: Publication = publications.get(this.filePath) ?? {
-      committed: this.readContents(),
-      pending: new Set(),
-    };
+    const publication = publications.get(this.filePath) ?? this.beginPublication();
     const snapshot = { data };
     publications.set(this.filePath, publication);
     publication.pending.add(snapshot);
     try {
+      await publication.initializing;
       await this.writeAtomically(data);
       if ((publication.pending.size > 1 || publication.failed !== undefined) && this.readContents() === data) {
         publication.committed = data;
@@ -124,6 +130,15 @@ export class SequentialJsonWriter {
         publications.delete(this.filePath);
       }
     }
+  }
+
+  private beginPublication(): Publication {
+    const publication: Publication = { pending: new Set() };
+    publication.initializing = readFile(this.filePath, 'utf8').then(
+      data => { publication.committed = data; },
+      () => undefined,
+    ).finally(() => { publication.initializing = undefined; });
+    return publication;
   }
 
   private readContents(): string | undefined {

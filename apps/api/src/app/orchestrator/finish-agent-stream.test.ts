@@ -1,5 +1,6 @@
-import { describe, test, expect, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeEach, mock } from 'bun:test';
 import { finishAgentStream, type FinishAgentStreamDeps } from './finish-agent-stream';
+import { toPublicMessage, type StoredMessage } from '../message-store/message-store.service';
 import { WS_EVENT } from '@shared/ws-constants';
 
 describe('finishAgentStream', () => {
@@ -60,6 +61,31 @@ describe('finishAgentStream', () => {
     expect(addedMessages[0].text).toBe('response text');
     const streamEnd = sent.find((e) => e.type === WS_EVENT.STREAM_END);
     expect(streamEnd).toBeDefined();
+  });
+
+  test('returns the saved attributed row and keeps the existing stream_end payload', () => {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const saved: StoredMessage = {
+      id: 'reply-id', role: 'assistant', body: 'response text', created_at: 'now', model: 'test-model', replyRequestId: requestId,
+    };
+    const add = mock(() => saved);
+    const linkedDeps: FinishAgentStreamDeps = {
+      ...deps,
+      messageStore: { add, all: () => [saved, { id: 'later-user-id', role: 'user' }] } as never,
+      modelStore: { get: () => 'test-model' } as never,
+      replyRequestId: requestId,
+    };
+    const step = { id: 's1', title: 'Generating', status: 'processing' as const, timestamp: new Date() };
+    const usage = { inputTokens: 10, outputTokens: 5 };
+    const reply = finishAgentStream(linkedDeps, saved.body, 's1', step, usage);
+
+    expect(add).toHaveBeenCalledWith('assistant', saved.body, undefined, saved.model, undefined, undefined, undefined, undefined, requestId);
+    expect(reply).toBe(saved);
+    expect(JSON.stringify(toPublicMessage(reply))).toBe(
+      '{"id":"reply-id","role":"assistant","body":"response text","created_at":"now","model":"test-model","requestId":"11111111-1111-4111-8111-111111111111"}',
+    );
+    const streamEnd = sent.find((event) => event.type === WS_EVENT.STREAM_END);
+    expect(JSON.stringify(streamEnd?.data)).toBe('{"usage":{"inputTokens":10,"outputTokens":5},"model":"test-model"}');
   });
 
   test('uses fallback when accumulated is empty', () => {
