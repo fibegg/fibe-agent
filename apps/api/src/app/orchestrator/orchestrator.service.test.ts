@@ -1,5 +1,7 @@
 import { ConflictException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { ConversationsController } from '../conversation/conversations.controller';
+import { ConversationManagerService, INTERRUPTED_TURN_NOTICE } from '../conversation/conversation-manager.service';
 import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +12,7 @@ import { AgentController } from '../agent/agent.controller';
 import { SessionContext } from './session-context';
 import { SessionRegistryService } from './session-registry.service';
 import { ActivityStoreService } from '../activity-store/activity-store.service';
-import { MessageStoreService } from '../message-store/message-store.service';
+import { MessageStoreService, toPublicMessage, type StoredMessage } from '../message-store/message-store.service';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 import { AgentModeStoreService } from '../agent-mode/agent-mode.store.service';
@@ -102,6 +104,7 @@ describe('OrchestratorService', () => {
     cachedSystemPromptFromFile?: string | null;
     nativeSessionSupport?: boolean;
     beforeStrategyResponse?: () => Promise<void>;
+    realConversationManager?: boolean;
   };
 
   async function createOrchestrator(
@@ -126,6 +129,7 @@ describe('OrchestratorService', () => {
     }>;
     syncActivityContents: string[];
     messageStore: MessageStoreService;
+    conversationManager: ConversationManagerService;
     waitForBackgroundTasks: () => Promise<void>;
     dispose: () => Promise<void>;
   }> {
@@ -143,12 +147,14 @@ describe('OrchestratorService', () => {
     };
     const activityStore = new ActivityStoreService(config as never);
     lastActivityStore = activityStore;
-    const messageStore = new MessageStoreService(config as never);
+    const defaultStore = new MessageStoreService(config as never);
     const modelStore = new ModelStoreService(config as never);
     const effortStore = new EffortStoreService(config as never);
     const turnMarkers = new Set<string>();
     const markerLog: string[] = [];
-    const conversationManager = {
+    const realManager = options.realConversationManager ? new ConversationManagerService(config as never) : undefined;
+    const messageStore = realManager?.get('default')?.messageStore ?? defaultStore;
+    const conversationManager = realManager ?? {
       markTurnStarted: (id: string) => { turnMarkers.add(id); markerLog.push(`start:${id}`); },
       clearTurnMarker: (id: string) => { turnMarkers.delete(id); markerLog.push(`clear:${id}`); },
       recoverInterruptedTurns: async () => [] as string[],
@@ -266,7 +272,7 @@ describe('OrchestratorService', () => {
     const stub = localMcp ?? makeLocalMcpStub().service;
     const orch = new OrchestratorService(
       activityStore,
-      messageStore,
+      defaultStore,
       modelStore,
       effortStore,
       config as never,
@@ -283,7 +289,12 @@ describe('OrchestratorService', () => {
     const waitForBackgroundTasks = trackBackgroundTasks(orch);
     const dispose = async () => {
       await waitForBackgroundTasks();
-      await Promise.all([messageStore, activityStore, modelStore, effortStore, agentModeStore]
+      const bundles = realManager?.list().map(({ id }) => realManager.get(id)!) ?? [];
+      await Promise.all([
+        defaultStore, activityStore, modelStore, effortStore, agentModeStore,
+        ...bundles.flatMap((bundle) => [bundle.messageStore, bundle.activityStore]),
+        ...(realManager ? [realManager] : []),
+      ]
         .map((store) => store.onModuleDestroy()));
     };
     fixtures.push({ dispose });
@@ -302,6 +313,7 @@ describe('OrchestratorService', () => {
       syncMessageContents,
       syncActivityContents,
       messageStore,
+      conversationManager,
       turnMarkers,
       markerLog,
       waitForBackgroundTasks,
@@ -325,6 +337,553 @@ describe('OrchestratorService', () => {
   }
 
   const responseFormat = { type: 'json_schema' as const, schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'], additionalProperties: false } };
+
+  describe('committed request replies', () => {
+    type Fixture = Awaited<ReturnType<typeof createOrchestrator>>;
+    type Policy = 'reject' | 'queue' | 'steer';
+
+    function sendIdentified(
+      { orch }: Fixture,
+      requestId: string,
+      generation: string,
+      text: string,
+      policy: Policy = 'reject',
+      conversationId = 'default',
+    ) {
+      return orch.sendMessageFromApi(text, conversationId, undefined, undefined, policy, requestId, generation);
+    }
+
+    function expectState(
+      store: MessageStoreService,
+      requestId: string,
+      generation: string,
+      executionState: 'pending' | 'running' | 'failed' | 'outcome_unknown',
+    ) {
+      expect(store.getCommittedRequestState(requestId, generation)).toEqual({
+        requestId, executionState, replyMessageId: null,
+      });
+    }
+
+    function expectUnlinked(store: MessageStoreService, requestId: string, generation: string) {
+      expect(store.getCommittedRequestState(requestId, generation)?.replyMessageId ?? null).toBeNull();
+      expect(store.getById(requestId)?.apiRequest?.replyMessageId).toBeUndefined();
+    }
+
+    function expectDurableReply(
+      store: MessageStoreService,
+      requestId: string,
+      generation: string,
+      answer: string | StoredMessage,
+      ownerId: string | null = requestId,
+      state: 'completed' | 'failed' = 'completed',
+      directory = dataDir,
+    ) {
+      const reply = typeof answer === 'string'
+        ? store.all().find((row) => row.role === 'assistant' && row.body === answer)
+        : answer;
+      if (!reply) throw new Error('Expected assistant answer is missing');
+      expect(store.getCommittedRequestState(requestId, generation)).toEqual({
+        requestId, executionState: state, replyMessageId: reply.id,
+      });
+      const durable: StoredMessage[] = JSON.parse(readFileSync(join(directory, 'messages.json'), 'utf8'));
+      expect(durable.find((row) => row.id === requestId)?.apiRequest).toMatchObject({
+        state, storeGeneration: generation, replyMessageId: reply.id,
+      });
+      expect(durable.find((row) => row.id === reply.id)).toEqual(reply);
+      expect(reply.role).toBe('assistant');
+      if (ownerId === null) expect(toPublicMessage(reply)).not.toHaveProperty('requestId');
+      else expect(toPublicMessage(reply).requestId).toBe(ownerId);
+      return reply;
+    }
+
+    function pauseTurn() {
+      const started = deferred<void>();
+      const finish = deferred<void>();
+      return {
+        started: started.promise,
+        finish: () => finish.resolve(),
+        async respond(chunk: (text: string) => void, answer: string) {
+          started.resolve();
+          await finish.promise;
+          chunk(answer);
+        },
+      };
+    }
+
+    test('ordinary start selects the exact finalizer row and a same-ID retry keeps its link', async () => {
+      const fixture = await createOrchestrator();
+      const { ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const requestId = randomUUID();
+      const generation = store.deliveryGeneration();
+      const turn = pauseTurn();
+      const execute = spyOn(ctx.strategy, 'executePromptStreaming')
+        .mockImplementation(async (_prompt, _model, chunk) => turn.respond(chunk, 'same answer as the decoy'));
+      let actualReply: StoredMessage | undefined;
+      let atStreamEnd: ReturnType<MessageStoreService['getCommittedRequestState']>;
+      const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+      ctx.outbound$.subscribe((event) => {
+        events.push(event);
+        if (event.type === WS_EVENT.STREAM_END) {
+          actualReply = store.all().find((row) => row.role === 'assistant');
+          atStreamEnd = store.getCommittedRequestState(requestId, generation);
+          store.add('assistant', 'same answer as the decoy');
+        }
+      });
+
+      try {
+        const first = await sendIdentified(fixture, requestId.toUpperCase(), generation, 'ordinary turn');
+        expect(first).toMatchObject({ accepted: true, resolution: 'started', messageId: requestId });
+        await turn.started;
+        expectState(store, requestId, generation, 'running');
+        const retry = await sendIdentified(fixture, requestId, generation, 'ordinary turn');
+        expect(retry).toEqual({ ...first, executionState: 'running' });
+      } finally {
+        turn.finish();
+      }
+      await waitForBackgroundTasks();
+      expect(atStreamEnd!).toEqual({ requestId, executionState: 'running', replyMessageId: null });
+      expect(actualReply).toBeDefined();
+      expectDurableReply(store, requestId, generation, actualReply!);
+      expect(store.all().at(-1)?.id).not.toBe(actualReply!.id);
+      expect(await sendIdentified(fixture, requestId, generation, 'ordinary turn')).toMatchObject({
+        accepted: true, resolution: 'started', messageId: requestId, executionState: 'completed',
+      });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(store.all().filter((row) => row.role === 'user')).toHaveLength(1);
+      const userEvent = events.find((event) => event.type === WS_EVENT.MESSAGE)?.data;
+      expect(userEvent).toBeDefined();
+      expect(userEvent).not.toHaveProperty('requestId');
+      expect(userEvent?.apiRequest).not.toHaveProperty('replyMessageId');
+      expect(events.find((event) => event.type === WS_EVENT.STREAM_END)?.data).not.toHaveProperty('replyMessageId');
+    });
+
+    for (const policy of ['queue', 'steer'] as const) {
+      test(`a ${policy} request queued before provider handoff gets its own durable reply`, async () => {
+        const fixture = await createOrchestrator();
+        const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+        const owner = randomUUID();
+        const queued = randomUUID();
+        const generation = store.deliveryGeneration();
+        const first = pauseTurn();
+        const second = pauseTurn();
+        spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+          if (prompt === 'first') return first.respond(chunk, 'first answer');
+          return second.respond(chunk, 'queued answer');
+        });
+        try {
+          await sendIdentified(fixture, owner, generation, 'first');
+          await first.started;
+          const result = await sendIdentified(fixture, queued, generation, 'queued', policy);
+          expect(result).toMatchObject({
+            accepted: true, resolution: 'queued', resolvedPolicy: 'queue', messageId: queued,
+            ...(policy === 'steer' ? { fallbackReason: 'steer_unsupported' } : {}),
+          });
+          expectState(store, queued, generation, 'pending');
+          const turnId = ctx.queuedTurns[0].id;
+          first.finish();
+          await second.started;
+          expectState(store, queued, generation, 'running');
+          expect(orch.removeQueuedTurnFromApi('default', turnId).removed).toBe(false);
+          expectState(store, queued, generation, 'running');
+          expectDurableReply(store, owner, generation, 'first answer');
+        } finally {
+          first.finish();
+          second.finish();
+        }
+        await waitForBackgroundTasks();
+        expectDurableReply(store, queued, generation, 'queued answer');
+      });
+    }
+
+    for (const kind of ['structured', 'no visible output'] as const) {
+      test(`an identified turn links to its ${kind} answer`, async () => {
+        const { orch, ctx, messageStore: store, waitForBackgroundTasks } = await createOrchestrator();
+        const requestId = randomUUID();
+        const generation = store.deliveryGeneration();
+        const output = { answer: 'validated answer' };
+        ctx.strategy.supportsStructuredOutput = () => true;
+        spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (_p, _m, _chunk, callbacks) => {
+          if (kind === 'structured') callbacks?.onStructuredOutput?.(output);
+        });
+        expect((await orch.sendMessageFromApi('answer', 'default', undefined, undefined, 'reject', requestId,
+          generation, kind === 'structured' ? responseFormat : undefined)).accepted).toBe(true);
+        await waitForBackgroundTasks();
+        const answer = kind === 'structured' ? JSON.stringify(output) : 'The agent produced no visible output.';
+        const reply = expectDurableReply(store, requestId, generation, answer);
+        if (kind === 'structured') expect(reply.structuredOutput).toEqual(output);
+      });
+    }
+
+    for (const [command, output] of [
+      ['printf cli-answer', 'cli-answer'],
+      ['false', 'Error: Command failed: false'],
+    ]) {
+      test(`direct CLI settles with its saved answer for ${command}`, async () => {
+        const fixture = await createOrchestrator();
+        const { orch, messageStore: store, strategyCalls, waitForBackgroundTasks } = fixture;
+        const requestId = randomUUID();
+        const generation = store.deliveryGeneration();
+        spyOn(orch['config'], 'isGemmaRouterEnabled').mockReturnValue(true);
+        orch['gemmaMcpTools'].getTools = () => [{ name: 'local', description: 'test tool' }];
+        orch['gemmaRouter'].analyze = async () => ({ skipped: false, action: { type: 'EXECUTE_CLI', command } });
+        expect((await sendIdentified(fixture, requestId, generation, 'CLI turn')).accepted).toBe(true);
+        await waitForBackgroundTasks();
+        const reply = store.all().find((row) => row.role === 'assistant');
+        expect(reply?.body).toStartWith(`> ${command}\n\n${output}`);
+        expectDurableReply(store, requestId, generation, reply!);
+        expect(strategyCalls).toHaveLength(0);
+      });
+    }
+
+    test('a failed run with no saved answer does not borrow an existing assistant row', async () => {
+      const fixture = await createOrchestrator();
+      const { ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const requestId = randomUUID();
+      const generation = store.deliveryGeneration();
+      const oldReply = store.add('assistant', 'unrelated durable answer');
+      await store.flush(true);
+      spyOn(ctx.strategy, 'executePromptStreaming').mockRejectedValue(new Error('test provider failed'));
+      expect((await sendIdentified(fixture, requestId, generation, 'will fail')).accepted).toBe(true);
+      await waitForBackgroundTasks();
+      expectState(store, requestId, generation, 'failed');
+      expect(store.all().filter((row) => row.role === 'assistant')).toEqual([oldReply]);
+    });
+
+    test('Stop leaves the request running until it saves a partial and leaves the queue intact', async () => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const requestId = randomUUID();
+      const queued = randomUUID();
+      const generation = store.deliveryGeneration();
+      const partial = deferred<void>();
+      const settle = deferred<void>();
+      let interrupted = false;
+      ctx.strategy.interruptAgent = () => { interrupted = true; };
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+        if (prompt === 'stop this') {
+          chunk('a saved partial');
+          partial.resolve();
+          await settle.promise;
+          if (interrupted) throw new Error(INTERRUPTED_MESSAGE);
+        } else {
+          chunk('answer after Stop');
+        }
+      });
+      try {
+        await sendIdentified(fixture, requestId, generation, 'stop this');
+        await partial.promise;
+        expect((await sendIdentified(fixture, queued, generation, 'still queued', 'queue')).resolution).toBe('queued');
+        expect(orch.interruptFromApi('default')).toEqual({
+          accepted: true, action: 'interrupt', interrupted: true, conversationId: 'default',
+        });
+        expectState(store, requestId, generation, 'running');
+        expectState(store, queued, generation, 'pending');
+      } finally {
+        settle.resolve();
+      }
+      await waitForBackgroundTasks();
+      expectDurableReply(store, requestId, generation, 'a saved partial', requestId, 'failed');
+      expectDurableReply(store, queued, generation, 'answer after Stop');
+    });
+
+    for (const path of ['initial', 'promotion'] as const) {
+      for (const identified of [true, false]) {
+        test(`handled ${path} steer links to its ${identified ? 'identified' : 'unidentified'} absorbing turn`, async () => {
+          const fixture = await createOrchestrator();
+          const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+          const owner = randomUUID();
+          const steer = randomUUID();
+          const turn = pauseTurn();
+          const generation = identified ? store.deliveryGeneration() : undefined;
+          const execute = spyOn(ctx.strategy, 'executePromptStreaming')
+            .mockImplementation(async (_prompt, _model, chunk) => turn.respond(chunk, 'absorbing reply'));
+          let atDispatch: ReturnType<MessageStoreService['getCommittedRequestState']>;
+          let steerGeneration = generation;
+          ctx.strategy.steerAgent = () => {
+            atDispatch = store.getCommittedRequestState(steer, steerGeneration!);
+            return 'handled';
+          };
+          try {
+            if (identified) expect((await sendIdentified(fixture, owner, generation!, 'absorbing turn')).accepted).toBe(true);
+            else expect((await orch.sendMessageFromApi('absorbing turn', 'default')).accepted).toBe(true);
+            await turn.started;
+            if (!identified) expect(existsSync(join(dataDir, 'message-store-generation.json'))).toBe(false);
+            steerGeneration = store.deliveryGeneration();
+            if (path === 'promotion') {
+              const queued = await sendIdentified(fixture, steer, steerGeneration, 'steer this', 'queue');
+              expect(queued.resolution).toBe('queued');
+              const promotion = await orch.updateQueuedTurnFromApi('default', ctx.queuedTurns[0].id, { policy: 'steer' });
+              expect(promotion).toMatchObject({ updated: true, queueCount: 0, messageId: steer });
+            } else {
+              const result = await sendIdentified(fixture, steer, steerGeneration, 'steer this', 'steer');
+              expect(result).toMatchObject({ accepted: true, resolution: 'steered', messageId: steer });
+            }
+            expect(atDispatch!).toEqual({ requestId: steer, executionState: 'running', replyMessageId: null });
+            expectState(store, steer, steerGeneration, 'running');
+          } finally {
+            turn.finish();
+          }
+          await waitForBackgroundTasks();
+          const reply = expectDurableReply(store, steer, steerGeneration!, 'absorbing reply', identified ? owner : null);
+          if (identified) expectDurableReply(store, owner, steerGeneration!, reply);
+          expect(execute).toHaveBeenCalledTimes(1);
+        });
+      }
+
+      test(`late ${path} steer acknowledgement never links to the old or the next turn`, async () => {
+        const fixture = await createOrchestrator();
+        const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+        const owner = randomUUID();
+        const next = randomUUID();
+        const steer = randomUUID();
+        const generation = store.deliveryGeneration();
+        const first = pauseTurn();
+        const second = pauseTurn();
+        const dispatched = deferred<void>();
+        const ack = deferred<'handled'>();
+        spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+          if (prompt === 'old turn') return first.respond(chunk, 'old reply');
+          return second.respond(chunk, 'next reply');
+        });
+        ctx.strategy.steerAgent = () => {
+          dispatched.resolve();
+          return ack.promise;
+        };
+        let acknowledgement: Promise<unknown> | undefined;
+        try {
+          await sendIdentified(fixture, owner, generation, 'old turn');
+          await first.started;
+          expect((await sendIdentified(fixture, next, generation, 'next turn', 'queue')).resolution).toBe('queued');
+          if (path === 'promotion') {
+            expect((await sendIdentified(fixture, steer, generation, 'late steer', 'queue')).resolution).toBe('queued');
+            acknowledgement = orch.updateQueuedTurnFromApi('default', ctx.queuedTurns[1].id, { policy: 'steer' });
+          } else {
+            acknowledgement = sendIdentified(fixture, steer, generation, 'late steer', 'steer');
+          }
+          await dispatched.promise;
+          expectState(store, steer, generation, 'running');
+          first.finish();
+          await second.started;
+          expectDurableReply(store, owner, generation, 'old reply');
+          expectUnlinked(store, steer, generation);
+          ack.resolve('handled');
+          if (path === 'promotion') expect(await acknowledgement).toMatchObject({ updated: true, queueCount: 0, messageId: steer });
+          else expect(await acknowledgement).toMatchObject({ accepted: true, resolution: 'steered', messageId: steer });
+        } finally {
+          first.finish();
+          ack.resolve('handled');
+          second.finish();
+          await acknowledgement;
+        }
+        await waitForBackgroundTasks();
+        expectDurableReply(store, next, generation, 'next reply');
+        expectUnlinked(store, steer, generation);
+      });
+    }
+
+    test('a drained promotion stays unlinked to both candidate executions', async () => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const owner = randomUUID();
+      const steer = randomUUID();
+      const generation = store.deliveryGeneration();
+      const first = pauseTurn();
+      const drained = pauseTurn();
+      const dispatched = deferred<void>();
+      const ack = deferred<'handled'>();
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+        if (prompt === 'first') return first.respond(chunk, 'first candidate');
+        return drained.respond(chunk, 'drained candidate');
+      });
+      ctx.strategy.steerAgent = () => {
+        dispatched.resolve();
+        return ack.promise;
+      };
+      let promotion: ReturnType<OrchestratorService['updateQueuedTurnFromApi']> | undefined;
+      try {
+        await sendIdentified(fixture, owner, generation, 'first');
+        await first.started;
+        expect((await sendIdentified(fixture, steer, generation, 'promotion', 'queue')).resolution).toBe('queued');
+        const turnId = ctx.queuedTurns[0].id;
+        promotion = orch.updateQueuedTurnFromApi('default', turnId, { policy: 'steer' });
+        await dispatched.promise;
+        first.finish();
+        await drained.started;
+        expect(orch.removeQueuedTurnFromApi('default', turnId).removed).toBe(false);
+        expectState(store, steer, generation, 'running');
+        expectDurableReply(store, owner, generation, 'first candidate');
+        ack.resolve('handled');
+        expect(await promotion).toMatchObject({ updated: true, messageId: steer });
+      } finally {
+        first.finish();
+        ack.resolve('handled');
+        drained.finish();
+        await promotion;
+      }
+      await waitForBackgroundTasks();
+      expectUnlinked(store, steer, generation);
+      const drainedRow = store.all().find((row) => row.role === 'assistant' && row.body === 'drained candidate');
+      expect(drainedRow).toBeDefined();
+      expect(toPublicMessage(drainedRow!)).not.toHaveProperty('requestId');
+    });
+
+    test('queue removal during promotion invalidates the cancelled request and every prior-generation read', async () => {
+      const fixture = await createOrchestrator();
+      const { orch, ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const settled = randomUUID();
+      const owner = randomUUID();
+      const cancelled = randomUUID();
+      const generation = store.deliveryGeneration();
+      await sendIdentified(fixture, settled, generation, 'already settled');
+      await waitForBackgroundTasks();
+      const priorReply = expectDurableReply(store, settled, generation, 'test response');
+      const turn = pauseTurn();
+      const dispatched = deferred<void>();
+      const ack = deferred<'handled'>();
+      spyOn(ctx.strategy, 'executePromptStreaming')
+        .mockImplementation(async (_p, _m, chunk) => turn.respond(chunk, 'reply after cancellation'));
+      ctx.strategy.steerAgent = () => {
+        dispatched.resolve();
+        return ack.promise;
+      };
+      let promotion: ReturnType<OrchestratorService['updateQueuedTurnFromApi']> | undefined;
+      let replacementGeneration: string | undefined;
+      try {
+        await sendIdentified(fixture, owner, generation, 'still running');
+        await turn.started;
+        expect((await sendIdentified(fixture, cancelled, generation, 'cancel me', 'queue')).resolution).toBe('queued');
+        expectState(store, cancelled, generation, 'pending');
+        const turnId = ctx.queuedTurns[0].id;
+        promotion = orch.updateQueuedTurnFromApi('default', turnId, { policy: 'steer' });
+        await dispatched.promise;
+        expectState(store, cancelled, generation, 'running');
+        expect(orch.removeQueuedTurnFromApi('default', turnId)).toMatchObject({
+          removed: true, messageId: cancelled, queueCount: 0,
+        });
+        replacementGeneration = store.deliveryGeneration();
+        expect(replacementGeneration).not.toBe(generation);
+        for (const id of [settled, owner, cancelled]) {
+          expect(store.getCommittedRequestState(id, generation)).toBeUndefined();
+          expect(store.getCommittedRequestState(id, replacementGeneration)).toBeUndefined();
+        }
+        ack.resolve('handled');
+        await promotion;
+      } finally {
+        ack.resolve('handled');
+        turn.finish();
+        await promotion;
+      }
+      await waitForBackgroundTasks();
+      expect(store.getById(settled)?.apiRequest?.replyMessageId).toBe(priorReply.id);
+      expect(store.getById(cancelled)).toBeUndefined();
+      const history: StoredMessage[] = JSON.parse(readFileSync(join(dataDir, 'messages.json'), 'utf8'));
+      expect(history.some((row) => row.id === cancelled)).toBe(false);
+      expect(history.find((row) => row.body === 'reply after cancellation')?.replyRequestId).toBeUndefined();
+      expectUnlinked(store, owner, replacementGeneration!);
+    });
+
+    test('provider-buffered fallback stays unlinked when unrelated work drains ahead of it', async () => {
+      const fixture = await createOrchestrator();
+      const { ctx, messageStore: store, waitForBackgroundTasks } = fixture;
+      const owner = randomUUID();
+      const unrelated = randomUUID();
+      const buffered = randomUUID();
+      const generation = store.deliveryGeneration();
+      const first = pauseTurn();
+      const retained: string[] = [];
+      const providerInputs: Array<{ prompt: string; buffered: string[] }> = [];
+      ctx.strategy.steerAgent = (text) => {
+        retained.push(text);
+        return 'queued';
+      };
+      spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+        providerInputs.push({ prompt, buffered: retained.splice(0) });
+        if (prompt === 'first') return first.respond(chunk, 'first reply');
+        chunk(prompt ? 'unrelated execution consumed the buffer' : 'fallback execution reply');
+      });
+      try {
+        await sendIdentified(fixture, owner, generation, 'first');
+        await first.started;
+        expect((await sendIdentified(fixture, unrelated, generation, 'unrelated', 'queue')).resolution).toBe('queued');
+        const result = await sendIdentified(fixture, buffered, generation, 'buffer this', 'steer');
+        expect(result).toMatchObject({ accepted: true, resolution: 'queued', fallbackReason: 'steer_queued' });
+        expectState(store, buffered, generation, 'running');
+      } finally {
+        first.finish();
+      }
+      await waitForBackgroundTasks();
+      expect(providerInputs).toEqual([
+        { prompt: 'first', buffered: [] },
+        { prompt: 'unrelated', buffered: ['buffer this'] },
+        { prompt: '', buffered: [] },
+      ]);
+      expectDurableReply(store, owner, generation, 'first reply');
+      const unrelatedState = store.getCommittedRequestState(unrelated, generation);
+      if (unrelatedState?.replyMessageId) expectDurableReply(store, unrelated, generation, 'unrelated execution consumed the buffer');
+      expectUnlinked(store, buffered, generation);
+      const fallbackRow = store.all().find((row) => row.role === 'assistant' && row.body === 'fallback execution reply');
+      expect(fallbackRow).toBeDefined();
+      expect(toPublicMessage(fallbackRow!)).not.toHaveProperty('requestId');
+    });
+
+    for (const invalidation of ['deletion and recreation', 'reset'] as const) {
+      test(`stale completion after ${invalidation} cannot attribute a reply to a reused ID`, async () => {
+        const fixture = await createOrchestrator(undefined, { realConversationManager: true });
+        const { orch, ctx, conversationManager, sessionRegistry, waitForBackgroundTasks } = fixture;
+        const controller = new ConversationsController(conversationManager, sessionRegistry, orch, {} as never);
+        const conversationId = invalidation === 'reset' ? 'default' : 'recreated';
+        const bundle = conversationManager.getOrCreate(conversationId);
+        const requestId = randomUUID();
+        const generation = bundle.messageStore.deliveryGeneration();
+        const old = pauseTurn();
+        spyOn(ctx.strategy, 'executePromptStreaming').mockImplementation(async (prompt, _model, chunk) => {
+          if (prompt === 'old execution') return old.respond(chunk, 'stale answer');
+          chunk('replacement answer');
+        });
+        let replacementStore: MessageStoreService;
+        let replacementGeneration: string;
+        let replacementReply: StoredMessage;
+        const directory = conversationManager.dataDirFor(conversationId);
+        try {
+          expect((await sendIdentified(fixture, requestId, generation, 'old execution', 'reject', conversationId)).accepted).toBe(true);
+          await old.started;
+          expectState(bundle.messageStore, requestId, generation, 'running');
+          if (invalidation === 'reset') {
+            // The chat reset command refuses active sessions. Exercise the store reset boundary directly.
+            bundle.messageStore.reset();
+            await bundle.messageStore.flush(true);
+            sessionRegistry.destroyConversation(conversationId);
+          } else {
+            await bundle.activityStore.flush();
+            expect(controller.delete(conversationId)).toEqual({ ok: true });
+            expect(conversationManager.get(conversationId)).toBeUndefined();
+            expect(controller.create({ id: conversationId }).id).toBe(conversationId);
+          }
+          replacementStore = conversationManager.get(conversationId)!.messageStore;
+          replacementGeneration = replacementStore.deliveryGeneration();
+          expect(replacementGeneration).not.toBe(generation);
+          expect(replacementStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
+          const replacementFinished = deferred<void>();
+          const updateRequestState = replacementStore.updateRequestState.bind(replacementStore);
+          spyOn(replacementStore, 'updateRequestState').mockImplementation(async (...args) => {
+            await updateRequestState(...args);
+            if (args[0] === requestId && args[1] === 'completed') replacementFinished.resolve();
+          });
+          expect((await sendIdentified(fixture, requestId, replacementGeneration, 'new execution', 'reject', conversationId)).accepted).toBe(true);
+          await replacementFinished.promise;
+          replacementReply = expectDurableReply(replacementStore, requestId, replacementGeneration,
+            'replacement answer', requestId, 'completed', directory);
+        } finally {
+          old.finish();
+          await waitForBackgroundTasks();
+        }
+        expect(replacementStore.getCommittedRequestState(requestId, generation)).toBeUndefined();
+        const staleReply = replacementStore.all().find((row) => row.role === 'assistant' && row.body === 'stale answer');
+        if (staleReply) expect(toPublicMessage(staleReply)).not.toHaveProperty('requestId');
+        expectDurableReply(replacementStore, requestId, replacementGeneration, replacementReply, requestId, 'completed', directory);
+      });
+    }
+  });
 
   test('turn marker is written at turn start and removed on success', async () => {
     const { orch, ctx, turnMarkers, markerLog } = await createOrchestrator();
