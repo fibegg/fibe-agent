@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { rmSync } from 'node:fs';
 import { ConfigService } from '../config/config.service';
-import { MessageStoreService } from '../message-store/message-store.service';
+import { MessageStoreService, toPublicMessage } from '../message-store/message-store.service';
 import { ActivityStoreService } from '../activity-store/activity-store.service';
 import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
@@ -20,7 +20,7 @@ export class DataPrivacyService {
 
   exportData(): Record<string, unknown> {
     return {
-      messages: this.messageStore.all(),
+      messages: this.messageStore.all().map(toPublicMessage),
       activities: this.activityStore.all(),
       model: this.modelStore.get(),
       effort: this.effortStore.get(),
