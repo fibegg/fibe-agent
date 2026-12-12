@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -8,6 +8,44 @@ import test from 'node:test';
 import { failurePayload, redactSecrets } from './diagnostics.mjs';
 
 const notifier = fileURLToPath(new URL('./notify.mjs', import.meta.url));
+
+test('release metadata does not change the result of passing or failing CI steps', async () => {
+  const fixture = await mkdtemp(path.join(os.tmpdir(), 'fibe-ci-notify-'));
+  try {
+    const writeJson = (name, data) => writeFile(path.join(fixture, `${name}.json`), JSON.stringify(data));
+    const images = path.join(fixture, 'images');
+    await mkdir(images);
+    await writeJson('cli-build', { agentSha: 'fixture', cliBuild: { version: '1.2.3' } });
+    for (const [provider, step] of [
+      ['gemini', 'gemini'], ['antigravity', 'antigravity'], ['claude-code', 'claude'],
+      ['openai-codex', 'codex'], ['opencode', 'opencode'], ['cursor', 'cursor'],
+    ]) {
+      const service = `ci-build-${step}`;
+      await writeJson(service, { service, status: 'passed', exit_code: 0 });
+      await writeJson(`build-${provider}`, { 'containerimage.digest': 'sha256:fixture' });
+      await writeJson(`promotion-${provider}`, { target: `${provider}-latest`, smoked: true });
+      await writeFile(path.join(images, `${service}.txt`), `ghcr.io/example/fibe-agent:${provider}-fixture\n`);
+    }
+
+    const notify = () => spawnSync(process.execPath, [notifier], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, CI_RESULTS_DIR: fixture, CI_EXPECTED_STEPS: 'ci-test' },
+    });
+    await writeJson('ci-test', { service: 'ci-test', status: 'passed', exit_code: 0 });
+    const passed = notify();
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    assert.match(passed.stdout, /^- ci-test: passed/m);
+    assert.doesNotMatch(passed.stdout, /^- (?:cli-build|build-|promotion-)/m);
+
+    await writeJson('ci-test', { service: 'ci-test', status: 'failed', exit_code: 1 });
+    const failed = notify();
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.match(failed.stdout, /^- ci-test: failed \(exit code 1\)/m);
+    assert.doesNotMatch(failed.stdout, /^- (?:cli-build|build-|promotion-)/m);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
 
 test('a successful upload retains sanitized failure evidence in archived notifier logs', async () => {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'fibe-ci-notify-'));

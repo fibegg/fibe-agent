@@ -174,7 +174,7 @@ let failures = 0;
 const missingExpectedResults = await waitForExpectedResults();
 
 const resultFiles = existsSync(resultsDir)
-  ? (await readdir(resultsDir)).filter((file) => file.endsWith('.json')).sort()
+  ? (await readdir(resultsDir)).filter((file) => file.startsWith('ci-') && file.endsWith('.json')).sort()
   : [];
 
 if (missingExpectedResults.length > 0) {
