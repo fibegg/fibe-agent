@@ -168,7 +168,7 @@ for (const platform of cliBuild.platforms) {
   if (!platforms.includes(platform)) throw new Error(`${image} is missing ${platform}`);
 }
 if (releaseSha) {
-  for (const platform of cliBuild.platforms) await smokeReleaseImage(image, platform, cliBuild.version, provider);
+  for (const platform of cliBuild.platforms) await smokeReleaseImage(image, platform, cliBuild.version, tagName);
 }
 await writeFile(imageResultFile, `${context.image}:${revisionTag}\n`);
 await writeFile(path.join(resultsDir, `promotion-${tagName}.json`), JSON.stringify({
