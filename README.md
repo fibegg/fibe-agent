@@ -5,7 +5,7 @@
 <h1 align="center">Fibe Agent</h1>
 
 <p align="center">
-  <strong>A coding agent with streaming chat, an inline editor, a terminal, and multiple providers.</strong>
+  <strong>Open-source runtime for 24/7 Fibe Cloud Agents — streaming chat, inline editor, terminal, and multiple AI providers.</strong>
 </p>
 
 <p align="center">
@@ -16,17 +16,17 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/HIPAA-Ready-5cb43a.svg" alt="HIPAA Ready" />
-  <img src="https://img.shields.io/badge/SOC%202-Compliant-5cb43a.svg" alt="SOC 2 Compliant" />
-  <img src="https://img.shields.io/badge/GDPR-Ready-5cb43a.svg" alt="GDPR Ready" />
-  <img src="https://img.shields.io/badge/CCPA-Ready-5cb43a.svg" alt="CCPA Ready" />
-  <img src="https://img.shields.io/badge/OWASP-Secured-informational.svg" alt="OWASP" />
-  <img src="https://img.shields.io/badge/SCS-Scanned-informational.svg" alt="Supply Chain Security" />
+  <a href="https://whats.fibe.gg">What's Fibe</a> ·
+  <a href="https://whats.fibe.gg/cloud-agents/">24/7 Cloud Agents</a> ·
+  <a href="https://whats.fibe.gg/security/">Security &amp; Isolation</a> ·
+  <a href="https://whats.fibe.gg/early-access/">Early Access</a>
 </p>
 
 ---
 
-**Fibe Agent** combines a **NestJS + Fastify** API with a **React + Vite** client. It runs Gemini, Antigravity, Claude Code, OpenAI Codex, Cursor, OpenCode, or a mock provider over a streaming WebSocket. The client includes chat, a **CodeMirror 6 editor**, an **xterm.js terminal**, activity history, file editing, voice input, attachments, `@` file references, OAuth, Light/Dark themes, and iframe support.
+**Fibe Agent** is the open-source container runtime behind every Agent in [Fibe](https://whats.fibe.gg) — a strictly self-hosted platform where Docker Compose Playgrounds and always-on 24/7 Cloud Agents run on your own Linux hardware and your own AI subscriptions or local models.
+
+It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs Gemini, Antigravity, Claude Code, OpenAI Codex, Cursor, OpenCode (including local Ollama/vLLM models), or a mock provider over a streaming WebSocket. The client includes chat, a **CodeMirror 6 editor**, an **xterm.js terminal**, activity history, file editing, voice input, attachments, `@` file references, OAuth, Light/Dark themes, and iframe support.
 
 ## Features at a glance
 
