@@ -170,7 +170,7 @@ export function getLanguageLabel(filename: string): string {
 }
 
 const FONT_FAMILY =
-  "'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Menlo, Monaco, 'Courier New', monospace";
+  "'JetBrains Mono Variable', 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', Menlo, Monaco, 'Courier New', monospace";
 
 function buildTheme(dark: boolean): Extension {
   return Prec.highest(

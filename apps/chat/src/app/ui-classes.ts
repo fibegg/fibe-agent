@@ -76,7 +76,7 @@ export const AVATAR_USER =
   'size-7 sm:size-8 rounded-full bg-muted flex items-center justify-center text-foreground ring-2 ring-background';
 
 export const BUBBLE_USER =
-  'rounded-[18px_18px_4px_18px] bg-primary px-3 py-2 text-user-bubble-foreground sm:px-4 sm:py-3';
+  'rounded-[18px_18px_4px_18px] bg-user-bubble-from px-3 py-2 text-user-bubble-foreground sm:px-4 sm:py-3';
 
 export const PROSE_MESSAGE =
   'markdown-body prose prose-sm max-w-none min-w-0 dark:prose-invert text-sm sm:text-[14px] break-words';

@@ -62,6 +62,7 @@ import {
   estimateMessageHeight,
   estimateStreamingHeight,
   computeTightBubbleWidth,
+  onPretextFontsReady,
 } from './pretext-height';
 import { useI18n } from '../i18n';
 import { copyTextToClipboard } from '../browser-compat';
@@ -472,6 +473,7 @@ const MessageRow = memo(
     onRetry,
     isNoOutput,
     containerWidthPx,
+    fontsVersion,
     onPlay,
     playingId,
     conversationId,
@@ -484,6 +486,8 @@ const MessageRow = memo(
     isNoOutput?: boolean;
     /** Scroll-container pixel width: used to compute tight bubble widths. */
     containerWidthPx?: number;
+    /** Increments after web fonts finish loading so bubble width re-measures. */
+    fontsVersion?: number;
     onPlay?: (id: string, text: string) => void;
     playingId?: string | null;
     conversationId?: string;
@@ -501,6 +505,7 @@ const MessageRow = memo(
     // Compute tight bubble width for plain short user messages.
     // Skip when: role is assistant, message has images, message has code blocks,
     // or we have no container measurement yet.
+    void fontsVersion;
     const tightMaxWidth =
       isUser &&
       !msg.imageUrls?.length &&
@@ -712,7 +717,8 @@ const MessageRow = memo(
       !prev.msg.imageUrls?.length &&
       !prev.msg.body.includes('```');
     return needsTightWidth
-      ? prev.containerWidthPx === next.containerWidthPx
+      ? prev.containerWidthPx === next.containerWidthPx &&
+        prev.fontsVersion === next.fontsVersion
       : true;
   },
 );
@@ -763,6 +769,7 @@ export const MessageList = forwardRef<
   const containerWidthPx = scrollRef?.current?.clientWidth ?? 640;
 
   const localTts = useLocalTts();
+  const [fontsVersion, setFontsVersion] = useState(0);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [focusedAnchorId, setFocusedAnchorId] = useState<string | null>(null);
   const focusClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -811,6 +818,15 @@ export const MessageList = forwardRef<
   const virtualItems = scrollRef ? virtualizer.getVirtualItems() : null;
   const totalHeight = scrollRef ? virtualizer.getTotalSize() : 0;
   const lastIndex = messages.length - 1;
+
+  useEffect(() => {
+    return onPretextFontsReady(() => {
+      streamingHeightLenRef.current = null;
+      streamingHeightCacheRef.current = undefined;
+      setFontsVersion((v) => v + 1);
+      virtualizer.measure();
+    });
+  }, [virtualizer]);
 
   const scrollToBottom = useCallback(
     (behavior: ScrollBehavior = 'smooth') => {
@@ -983,6 +999,7 @@ export const MessageList = forwardRef<
                 isNoOutput={isNoOutputMessage(item, noOutputBody)}
                 onRetry={onRetry}
                 containerWidthPx={containerWidthPx}
+                fontsVersion={fontsVersion}
                 onPlay={handlePlay}
                 playingId={playingId}
                 conversationId={conversationId}
@@ -1013,6 +1030,7 @@ export const MessageList = forwardRef<
               isNoOutput={isNoOutputMessage(item, noOutputBody)}
               onRetry={onRetry}
               containerWidthPx={containerWidthPx}
+              fontsVersion={fontsVersion}
               onPlay={handlePlay}
               playingId={playingId}
               conversationId={conversationId}
@@ -1030,6 +1048,7 @@ export const MessageList = forwardRef<
   // since the last computation, cutting layout() calls by ~5× during streaming.
   const streamingHeightLenRef = useRef<number | null>(null);
   const streamingHeightCacheRef = useRef<number | undefined>(undefined);
+  const streamingHeightFontVersionRef = useRef<number>(fontsVersion);
   // A structured turn streams its display answer as one final JSON chunk.
   const streamingReplyText = useMemo(
     () => assistantReplyText(streamingText),
@@ -1040,21 +1059,25 @@ export const MessageList = forwardRef<
     if (!isStreaming || !streamingReplyText) {
       streamingHeightLenRef.current = null;
       streamingHeightCacheRef.current = undefined;
+      streamingHeightFontVersionRef.current = fontsVersion;
       return undefined;
     }
     const len = streamingReplyText.length;
     const lastLen = streamingHeightLenRef.current;
+    const fontChanged = streamingHeightFontVersionRef.current !== fontsVersion;
     if (
+      !fontChanged &&
       lastLen !== null &&
       Math.abs(len - lastLen) < STREAMING_HEIGHT_THROTTLE_CHARS
     ) {
       return streamingHeightCacheRef.current;
     }
     streamingHeightLenRef.current = len;
+    streamingHeightFontVersionRef.current = fontsVersion;
     const h = estimateStreamingHeight(streamingReplyText, containerWidthPx);
     streamingHeightCacheRef.current = h;
     return h;
-  }, [isStreaming, streamingReplyText, containerWidthPx]);
+  }, [isStreaming, streamingReplyText, containerWidthPx, fontsVersion]);
 
   return (
     <>

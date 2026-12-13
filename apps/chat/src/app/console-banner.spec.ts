@@ -14,19 +14,27 @@ describe('logConsoleBanner', () => {
     expect(logSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('passes the banner string as first argument', () => {
-    vi.stubGlobal('__APP_VERSION__', '2.0.0');
+  it('passes the lowercase fibe. wordmark, Fibe Agent, version, and repo URL', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     logConsoleBanner();
     const firstArg = logSpy.mock.calls[0][0];
     expect(typeof firstArg).toBe('string');
-    expect(firstArg).toContain('fibe');
+    expect(firstArg).toContain('fibe.');
+    expect(firstArg).toContain('Fibe Agent');
+    expect(firstArg).toMatch(/v\d+\.\d+\.\d+/);
+    expect(firstArg).toContain('https://github.com/fibegg/fibe-agent');
+    expect(firstArg).not.toContain('██');
+    expect(firstArg).not.toContain('FIBE');
   });
 
-  it('passes multiple CSS style arguments', () => {
-    vi.stubGlobal('__APP_VERSION__', '1.0.0');
+  it('styles the wordmark in Fibe Indigo (#4F46E5) without legacy green or cyan', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     logConsoleBanner();
-    expect(logSpy.mock.calls[0].length).toBeGreaterThanOrEqual(3);
+    const [, wordmarkStyle, ...restStyles] = logSpy.mock.calls[0];
+    expect(logSpy.mock.calls[0].length).toBe(4);
+    expect(wordmarkStyle).toContain('#4F46E5');
+    const allStyles = [wordmarkStyle, ...restStyles].join(' ');
+    expect(allStyles).not.toContain('#79d44e');
+    expect(allStyles).not.toContain('#0ea5e9');
   });
 });

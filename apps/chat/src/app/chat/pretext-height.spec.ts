@@ -1,15 +1,19 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
+  BODY_FONT,
   clearPretextCache,
   computeTightBubbleWidth,
   estimateMessageHeight,
   estimateStreamingHeight,
   getPretextCacheSize,
+  onPretextFontsReady,
 } from './pretext-height';
+import { clearCache, prepare } from '@chenglou/pretext';
 
 /** Mocks Canvas-free layout as an 8 px monospace font with 22 px lines. */
 vi.mock('@chenglou/pretext', () => ({
   prepare: vi.fn((text: string) => ({ text })),
+  clearCache: vi.fn(),
   layout: vi.fn(
     (handle: { text: string }, containerWidth: number, lineHeight: number) => {
       const CHAR_W = 8;
@@ -239,6 +243,71 @@ describe('pretext-height', () => {
       expect(() =>
         computeTightBubbleWidth('Hello', MAX_W, { lineHeightPx: 30 }),
       ).not.toThrow();
+    });
+  });
+
+  describe('bundled font metrics and document.fonts.ready invalidation', () => {
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+
+    afterEach(() => {
+      if (originalFonts) {
+        Object.defineProperty(document, 'fonts', originalFonts);
+      } else {
+        delete (document as { fonts?: FontFaceSet }).fonts;
+      }
+    });
+
+    it('uses Instrument Sans Variable and Inter Variable as BODY_FONT', () => {
+      expect(BODY_FONT).toBe(
+        '14px "Instrument Sans Variable", "Inter Variable", system-ui, sans-serif',
+      );
+      estimateMessageHeight('Привіт', W);
+      expect(prepare).toHaveBeenCalledWith('Привіт', BODY_FONT);
+    });
+
+    it('clears cached fallback metrics and notifies listeners when document.fonts.ready resolves', async () => {
+      let resolveReady!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        resolveReady = resolve;
+      });
+      const listeners = new Map<string, Set<() => void>>();
+      const mockFonts = {
+        status: 'loading',
+        ready,
+        addEventListener: vi.fn((event: string, fn: () => void) => {
+          if (!listeners.has(event)) listeners.set(event, new Set());
+          listeners.get(event)?.add(fn);
+        }),
+      };
+      Object.defineProperty(document, 'fonts', {
+        configurable: true,
+        value: mockFonts,
+      });
+
+      const onReady = vi.fn();
+      const unsubscribe = onPretextFontsReady(onReady);
+
+      estimateMessageHeight('Cached before font load', W);
+      expect(getPretextCacheSize()).toBe(1);
+
+      vi.mocked(clearCache).mockClear();
+      resolveReady();
+      await ready;
+      await Promise.resolve();
+
+      expect(getPretextCacheSize()).toBe(0);
+      expect(clearCache).toHaveBeenCalled();
+      expect(onReady).toHaveBeenCalledTimes(1);
+
+      // Subsequent subset loads (e.g., Cyrillic Inter) also invalidate and notify.
+      estimateMessageHeight('Український текст', W);
+      expect(getPretextCacheSize()).toBe(1);
+      for (const fn of listeners.get('loadingdone') ?? []) fn();
+
+      expect(getPretextCacheSize()).toBe(0);
+      expect(onReady).toHaveBeenCalledTimes(2);
+
+      unsubscribe();
     });
   });
 });

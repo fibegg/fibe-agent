@@ -13,7 +13,7 @@ const TERMINAL_OPTIONS = {
   cursorBlink: true,
   fontSize: 13,
   fontFamily:
-    '"JetBrains Mono", "Fira Code", "Cascadia Code", Menlo, monospace',
+    '"JetBrains Mono Variable", "JetBrains Mono", "Fira Code", "Cascadia Code", Menlo, monospace',
   allowProposedApi: true,
   scrollback: 5000,
   theme: {

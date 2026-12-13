@@ -129,7 +129,7 @@ Fibe containers receive one built-in local stdio MCP entry through `MCP_CONFIG_J
 
 ## Light and Dark appearance
 
-The interface uses a neutral monochrome palette, Plus Jakarta Sans, solid surfaces and standard controls. Editor and terminal chrome follow the theme; syntax, ANSI and status colors keep their meaning. Tony Stark mode keeps its separate interface. Waiting messages use ordinary status text regardless of prompt keywords.
+The interface uses neutral zinc surfaces with Fibe Indigo (`#4F46E5`) primary actions, solid cards, standard controls, and bundled Fibe fonts (Instrument Sans, Bricolage Grotesque, JetBrains Mono, and Inter as Cyrillic fallback) with no third-party font requests. Editor and terminal chrome follow the theme; syntax, ANSI and status colors keep their meaning. Tony Stark mode keeps its separate interface. Waiting messages use ordinary status text regardless of prompt keywords.
 
 The `chat-theme` storage key and `fibe_theme_changed` event are unchanged. Canonical themes are `light` and `dark`; `winter` migrates to `light`, and `halloween`, `dracula`, `midnight` and `contrast` migrate to `dark`. Startup follows the system preference without saving an inferred choice.
 

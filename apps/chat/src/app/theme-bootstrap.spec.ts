@@ -64,3 +64,12 @@ describe('first-paint theme', () => {
     get.mockRestore();
   });
 });
+
+describe('document branding and self-hosted assets', () => {
+  it('sets the Fibe Agent document title and loads no Google Fonts resources', () => {
+    expect(indexHtml).toContain('<title>Fibe Agent</title>');
+    expect(indexHtml).not.toContain('fibe AI Agent');
+    expect(indexHtml).not.toContain('fonts.googleapis.com');
+    expect(indexHtml).not.toContain('fonts.gstatic.com');
+  });
+});

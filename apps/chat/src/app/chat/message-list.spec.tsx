@@ -46,6 +46,7 @@ vi.mock('./pretext-height', () => ({
   computeTightBubbleWidth: vi.fn().mockReturnValue(200),
   clearPretextCache: vi.fn(),
   getPretextCacheSize: vi.fn().mockReturnValue(0),
+  onPretextFontsReady: vi.fn().mockReturnValue(() => undefined),
 }));
 
 vi.mock('./use-local-tts', () => ({

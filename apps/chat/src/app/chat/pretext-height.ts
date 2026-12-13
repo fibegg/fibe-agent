@@ -1,8 +1,9 @@
 /** Pure, SSR-safe chat height estimates backed by cached Pretext handles. */
 
-import { layout, prepare } from '@chenglou/pretext';
+import { clearCache, layout, prepare } from '@chenglou/pretext';
 
-const BODY_FONT = '14px "Plus Jakarta Sans", "system-ui", sans-serif';
+export const BODY_FONT =
+  '14px "Instrument Sans Variable", "Inter Variable", system-ui, sans-serif';
 
 const LINE_HEIGHT = 22;
 
@@ -24,7 +25,50 @@ type Handle = ReturnType<typeof prepare>;
 
 const cache = new Map<string, Handle>();
 
+let watchedFontSet: FontFaceSet | null = null;
+const fontReadyListeners = new Set<() => void>();
+
+function notifyFontsLoaded(): void {
+  clearPretextCache();
+  for (const listener of fontReadyListeners) {
+    listener();
+  }
+}
+
+function watchDocumentFonts(): void {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  const fonts = document.fonts;
+  if (watchedFontSet === fonts) return;
+  watchedFontSet = fonts;
+
+  if (
+    fonts.status !== 'loaded' &&
+    fonts.ready &&
+    typeof fonts.ready.then === 'function'
+  ) {
+    void fonts.ready.then(() => {
+      if (watchedFontSet === fonts) notifyFontsLoaded();
+    });
+  }
+  if (typeof fonts.addEventListener === 'function') {
+    fonts.addEventListener('loadingdone', notifyFontsLoaded);
+  }
+}
+
+/**
+ * Registers a callback invoked after bundled web fonts finish loading so
+ * callers can re-measure message heights and bubble widths with real metrics.
+ */
+export function onPretextFontsReady(listener: () => void): () => void {
+  watchDocumentFonts();
+  fontReadyListeners.add(listener);
+  return () => {
+    fontReadyListeners.delete(listener);
+  };
+}
+
 function getHandle(text: string, font: string): Handle {
+  watchDocumentFonts();
   const key = `${text}|||${font}`;
   const hit = cache.get(key);
   if (hit) {
@@ -126,6 +170,7 @@ export function computeTightBubbleWidth(
 
 export function clearPretextCache(): void {
   cache.clear();
+  clearCache();
 }
 
 export function getPretextCacheSize(): number {

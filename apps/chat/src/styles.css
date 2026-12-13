@@ -1,3 +1,8 @@
+@import '@fontsource-variable/instrument-sans';
+@import '@fontsource-variable/bricolage-grotesque/opsz.css';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -44,11 +49,11 @@
     --border: #e4e4e7;
     --border-subtle: #e4e4e7;
     --input-bg: #ffffff;
-    --primary: #18181b;
-    --primary-foreground: #fafafa;
+    --primary: #4f46e5;
+    --primary-foreground: #ffffff;
     --secondary: #f4f4f5;
     --secondary-foreground: #18181b;
-    --ring: #71717a;
+    --ring: #4f46e5;
     --input: #e4e4e7;
     --input-background: #ffffff;
     --destructive: #dc2626;
@@ -77,19 +82,19 @@
     --tracking-tight: 0;
     --tracking-wide: 0.04em;
     --font-sans:
-      'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display',
-      'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif;
-    --font-display:
-      'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display',
-      'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      'Instrument Sans Variable', 'Inter Variable', ui-sans-serif, system-ui,
+      sans-serif;
+    --font-display: 'Bricolage Grotesque Variable', var(--font-sans);
+    --font-mono:
+      'JetBrains Mono Variable', ui-monospace, SFMono-Regular, monospace;
     --sidebar: #ffffff;
     --sidebar-foreground: #18181b;
     --sidebar-border: #e4e4e7;
-    --sidebar-primary: #18181b;
-    --sidebar-primary-foreground: #fafafa;
+    --sidebar-primary: #4f46e5;
+    --sidebar-primary-foreground: #ffffff;
     --sidebar-accent: #f4f4f5;
     --sidebar-accent-foreground: #18181b;
-    --sidebar-ring: #71717a;
+    --sidebar-ring: #4f46e5;
     --scrollbar-track: transparent;
     --scrollbar-thumb: #e4e4e7;
     --scrollbar-thumb-hover: #71717a;
@@ -114,16 +119,16 @@
     --sidebar: #18181b;
     --sidebar-foreground: #fafafa;
     --sidebar-border: #3f3f46;
-    --sidebar-primary: #fafafa;
-    --sidebar-primary-foreground: #09090b;
+    --sidebar-primary: #4f46e5;
+    --sidebar-primary-foreground: #ffffff;
     --sidebar-accent: #27272a;
     --sidebar-accent-foreground: #fafafa;
-    --sidebar-ring: #a1a1aa;
-    --primary: #fafafa;
-    --primary-foreground: #09090b;
+    --sidebar-ring: #a5b4fc;
+    --primary: #4f46e5;
+    --primary-foreground: #ffffff;
     --secondary: #27272a;
     --secondary-foreground: #fafafa;
-    --ring: #a1a1aa;
+    --ring: #a5b4fc;
     --input: #3f3f46;
     --destructive: #f87171;
     --destructive-foreground: #09090b;
@@ -712,6 +717,7 @@ body {
   color: var(--foreground);
   padding: 0.125em 0.375em;
   border-radius: var(--radius-md);
+  font-family: var(--font-mono);
   font-size: 0.875em;
 }
 
@@ -726,7 +732,7 @@ body {
   border: 1px solid var(--border);
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8125rem;
   line-height: 1.5;
 }

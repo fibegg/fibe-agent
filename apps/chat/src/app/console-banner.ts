@@ -1,57 +1,15 @@
 const REPO_URL = 'https://github.com/fibegg/fibe-agent';
-const VERSION = `v${__APP_VERSION__}`;
-
-const THINKING_BLUE = '#0ea5e9';
-const FIBE_GREEN = '#79d44e';
+const FIBE_INDIGO = '#4F46E5';
 const DIM = '#8892a0';
 
-const banner = `
-%c  ╔══════════════════════════════════════╗
-%c  ║   %c███████╗██╗██████╗ ███████╗%c    ║
-%c  ║   %c██╔════╝██║██╔══██╗██╔════╝%c    ║
-%c  ║   %c█████╗  ██║██████╔╝█████╗  %c    ║
-%c  ║   %c██╔══╝  ██║██╔══██╗██╔══╝  %c    ║
-%c  ║   %c██║     ██║██████╔╝███████╗%c    ║
-%c  ║   %c╚═╝     ╚═╝╚═════╝ ╚══════╝%c    ║
-%c  ╚══════════════════════════════════════╝
-%c  ▶ fibegg  ·  fibe
-%c  ${VERSION}
-%c
-  Agent workspace
-
-  %cREPO:%c ${REPO_URL}
-`;
-
 export function logConsoleBanner(): void {
-  const borderStyle = `color: ${THINKING_BLUE}; font-family: monospace; font-size: 10px; line-height: 1.2; letter-spacing: 1px; text-shadow: 0 0 8px ${THINKING_BLUE}, 0 0 12px ${THINKING_BLUE};`;
-  const logoStyle = `color: ${FIBE_GREEN}; font-family: monospace; font-size: 10px; line-height: 1.2; letter-spacing: 1px; text-shadow: 0 0 12px ${FIBE_GREEN};`;
+  const version = `v${__APP_VERSION__}`;
+  const banner = `\n%cfibe.\n%cFibe Agent  ${version}\n%c${REPO_URL}\n`;
 
   console.log(
     banner,
-    borderStyle,
-    borderStyle,
-    logoStyle,
-    borderStyle,
-    borderStyle,
-    logoStyle,
-    borderStyle,
-    borderStyle,
-    logoStyle,
-    borderStyle,
-    borderStyle,
-    logoStyle,
-    borderStyle,
-    borderStyle,
-    logoStyle,
-    borderStyle,
-    borderStyle,
-    logoStyle,
-    borderStyle,
-    borderStyle,
-    `color: ${FIBE_GREEN}; font-family: monospace; font-size: 12px; font-weight: bold; text-shadow: 0 0 6px ${FIBE_GREEN};`,
-    `color: ${DIM}; font-family: monospace; font-size: 11px;`,
-    `color: ${DIM}; font-family: monospace; font-size: 11px;`,
-    `color: ${FIBE_GREEN}; font-family: monospace; font-size: 11px; font-weight: bold;`,
-    `color: ${THINKING_BLUE}; font-family: monospace; font-size: 11px; text-decoration: underline; cursor: pointer;`,
+    `color: ${FIBE_INDIGO}; font-family: "Bricolage Grotesque Variable", system-ui, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: -0.03em;`,
+    `color: ${DIM}; font-family: "JetBrains Mono Variable", monospace; font-size: 11px;`,
+    `color: ${FIBE_INDIGO}; font-family: "JetBrains Mono Variable", monospace; font-size: 11px; text-decoration: underline;`,
   );
 }
