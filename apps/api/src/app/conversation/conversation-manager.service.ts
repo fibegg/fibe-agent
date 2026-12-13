@@ -9,9 +9,12 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -25,6 +28,7 @@ import {
   type StoredActivityEntry,
 } from '../activity-store/activity-store.service';
 import { SequentialJsonWriter } from '../persistence/sequential-json-writer';
+import { type MountTable, readMountTable } from './mount-table';
 import type { ConversationDataDirProvider } from '../strategies/strategy.types';
 
 export interface ConversationMeta {
@@ -272,30 +276,40 @@ export class ConversationManagerService implements OnModuleDestroy {
     return true;
   }
 
+  /**
+   * Erases the default conversation where it stands. Its directory is the
+   * Agent's data root: the platform mounts files into it and mounts parts of
+   * it elsewhere, so the directory is never renamed or replaced.
+   */
   async eraseDefault(beforeCleanup: () => void): Promise<boolean> {
     const id = DEFAULT_CONVERSATION_ID;
-    const retired = await this.retireBundle(id, beforeCleanup);
-    if (!retired) return false;
+    const dir = await this.retireBundle(id, beforeCleanup, true);
+    if (!dir) return false;
+    const mounts = readMountTable();
+    const cleared = this.clearInPlace(realpathSync(dir), mounts);
     this.ensureDefaultConversation();
-    // Include previous failed attempts for this protected conversation.
-    return this.cleanupRetired(dirname(this.convDir(id)), this.retiredPrefix(id)) === 0;
+    // Earlier releases renamed the directory first. Their retired copies hold erased data too.
+    return this.clearRetiredDefault(mounts) && cleared;
   }
 
-  private async retireBundle(id: string, beforeCleanup?: () => void): Promise<string | undefined> {
+  private async retireBundle(id: string, beforeCleanup?: () => void, inPlace = false): Promise<string | undefined> {
     const bundle = this.bundles.get(id);
     if (!bundle || this.retiring.has(id)) return undefined;
     let finishRetirement!: () => void;
     this.retiring.set(id, new Promise<void>(resolve => { finishRetirement = resolve; }));
     const dir = this.convDir(id);
     const parent = dirname(dir);
-    const retired = join(parent, `${this.retiredPrefix(id)}${randomUUID()}`);
+    const retired = inPlace ? dir : join(parent, `${this.retiredPrefix(id)}${randomUUID()}`);
     let moved = false;
     try {
       await Promise.all([bundle.messageStore.quiesce(), bundle.activityStore.quiesce()]);
-      // Renaming the directory fences the whole generation without mutating a live bundle on failure.
-      renameSync(dir, retired);
-      moved = true;
-      this.syncDir(parent);
+      if (!inPlace) {
+        // Renaming the directory fences the whole generation without mutating a live bundle on failure.
+        renameSync(dir, retired);
+        moved = true;
+        this.syncDir(parent);
+      }
+      // Retired stores refuse every later write, which fences a directory that stays in place.
       bundle.messageStore.retire();
       bundle.activityStore.retire();
       try { beforeCleanup?.(); }
@@ -617,6 +631,49 @@ export class ConversationManagerService implements OnModuleDestroy {
       );
       return false;
     }
+  }
+
+  /**
+   * Removes what the Agent owns under `dir` and reports whether all of it went.
+   * A mount point stays untouched with everything below it. A directory that
+   * is mounted at another path is emptied and stays, so that path keeps working.
+   */
+  private clearInPlace(dir: string, mounts: MountTable): boolean {
+    let clean = true;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (mounts.isMountPoint(path)) continue;
+      try {
+        if (!entry.isDirectory()) unlinkSync(path);
+        else if (!this.clearInPlace(path, mounts)) clean = false;
+        else if (!mounts.isMounted(path) && readdirSync(path).length === 0) rmdirSync(path);
+      } catch (err) {
+        // The kernel refuses to remove a mount point this process cannot see as one.
+        if ((err as NodeJS.ErrnoException).code === 'EBUSY') continue;
+        clean = false;
+        this.logger.warn(`Failed to remove ${path}: ${err}`);
+      }
+    }
+    return clean;
+  }
+
+  private clearRetiredDefault(mounts: MountTable): boolean {
+    const parent = dirname(this.convDir(DEFAULT_CONVERSATION_ID));
+    const prefix = this.retiredPrefix(DEFAULT_CONVERSATION_ID);
+    let clean = true;
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(prefix) ||
+        !/^[0-9a-f-]{36}$/.test(entry.name.slice(prefix.length))) continue;
+      const path = join(realpathSync(parent), entry.name);
+      try {
+        if (!this.clearInPlace(path, mounts)) clean = false;
+        else if (readdirSync(path).length === 0) rmdirSync(path);
+      } catch (err) {
+        clean = false;
+        this.logger.warn(`Failed to remove retired conversation dir ${path}: ${err}`);
+      }
+    }
+    return clean;
   }
 
   private retryRetiredCleanup(): number {

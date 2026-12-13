@@ -84,8 +84,8 @@ describe('DataPrivacyService', () => {
     expect(service.exportData().messages).toBe(plainHistory);
   });
 
-  test('erasure retires the canonical default bundle and propagates cleanup failure', async () => {
-    const dir = fs.mkdtempSync(join(tmpdir(), 'privacy-bundle-'));
+  function createErasable() {
+    const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'privacy-bundle-')));
     const config = {
       getDataDir: () => dir, getConversationDataDir: () => join(dir, 'default'),
       getEncryptionKey: () => undefined, getConversationId: () => 'default',
@@ -97,11 +97,25 @@ describe('DataPrivacyService', () => {
     const store = manager.getOrCreate('default').messageStore;
     const generation = store.deliveryGeneration();
     store.add('assistant', 'live reply', undefined, undefined, undefined, undefined, undefined, undefined, requestId);
+    const write = (path: string, body: string) => {
+      fs.mkdirSync(join(dir, 'default', path, '..'), { recursive: true });
+      fs.writeFileSync(join(dir, 'default', path), body);
+    };
+    const close = async () => {
+      await manager.onModuleDestroy();
+      fs.rmSync(dir, { recursive: true, force: true });
+    };
+    return { dir, manager, privacy, destroyConversation, generation, write, close };
+  }
+
+  test('erasure retires the canonical default bundle and propagates cleanup failure', async () => {
+    const { dir, manager, privacy, destroyConversation, generation, write, close } = createErasable();
+    write('uploads/stuck.bin', 'upload');
     expect(privacy.exportData().messages).toEqual([expect.objectContaining({ requestId })]);
-    const remove = fs.rmSync;
-    const fault = vi.spyOn(fs, 'rmSync').mockImplementation((path, options) => {
-      if (String(path).includes('.retired-conversation-')) throw new Error('injected removal failure');
-      return remove(path, options);
+    const unlink = fs.unlinkSync;
+    const fault = vi.spyOn(fs, 'unlinkSync').mockImplementation((path) => {
+      if (String(path).endsWith('stuck.bin')) throw new Error('injected removal failure');
+      return unlink(path);
     });
     try {
       await expect(privacy.deleteData()).rejects.toThrow('Failed to delete conversation data');
@@ -111,8 +125,75 @@ describe('DataPrivacyService', () => {
       expect(JSON.parse(fs.readFileSync(join(dir, 'default', 'messages.json'), 'utf8'))).toEqual([]);
     } finally {
       fault.mockRestore();
-      await manager.onModuleDestroy();
-      fs.rmSync(dir, { recursive: true, force: true });
+      await close();
+    }
+  });
+
+  test('erasure keeps the data directory in place with everything mounted into or out of it', async () => {
+    const { dir, manager, privacy, write, close } = createErasable();
+    const root = join(dir, 'default');
+    // The platform mounts a delivered file into the directory and mounts a part of it as the provider home.
+    write('workspace/main file.md', 'delivered instructions');
+    write('workspace/notes.txt', 'agent notes');
+    write('native-home/node/.credentials', 'provider login');
+    write('uploads/a.bin', 'upload');
+    const home = join(dir, 'home-node');
+    fs.symlinkSync(join(root, 'native-home', 'node'), home);
+    const mountInfo = [
+      `36 25 0:38 /volume ${dir} rw - ext4 /dev/vda1 rw`,
+      `37 36 0:37 /delivered ${join(root, 'workspace', 'main file.md').replaceAll(' ', '\\040')} ro - ext4 /dev/vda1 ro`,
+      `38 25 0:38 /volume/default/native-home/node ${home} rw - ext4 /dev/vda1 rw`,
+    ].join('\n');
+    const read = fs.readFileSync;
+    const table = vi.spyOn(fs, 'readFileSync').mockImplementation(((path: fs.PathOrFileDescriptor, options?: unknown) =>
+      path === '/proc/self/mountinfo' ? mountInfo : read(path, options as BufferEncoding)) as typeof fs.readFileSync);
+    const inode = fs.statSync(root).ino;
+    try {
+      await privacy.deleteData();
+      expect(privacy.exportData().messages).toEqual([]);
+      expect(fs.statSync(root).ino).toBe(inode);
+      expect(fs.readdirSync(dir).filter(name => name.startsWith('.retired-conversation-'))).toEqual([]);
+      expect(read(join(root, 'workspace', 'main file.md'), 'utf8')).toBe('delivered instructions');
+      expect(fs.readdirSync(join(root, 'workspace'))).toEqual(['main file.md']);
+      expect(fs.readdirSync(home)).toEqual([]);
+      expect(fs.existsSync(join(root, 'uploads'))).toBe(false);
+      // The fresh store writes its file on first use; the erased history is not on disk either way.
+      const history = join(root, 'messages.json');
+      expect(fs.existsSync(history) ? read(history, 'utf8') : '').not.toContain('live reply');
+      expect(manager.getOrCreate('default').messageStore.all()).toEqual([]);
+    } finally {
+      table.mockRestore();
+      await close();
+    }
+  });
+
+  test('erasure succeeds when the kernel reports a file as a busy mount point', async () => {
+    const { dir, privacy, write, close } = createErasable();
+    write('workspace/main.md', 'delivered instructions');
+    const unlink = fs.unlinkSync;
+    const busy = vi.spyOn(fs, 'unlinkSync').mockImplementation((path) => {
+      if (String(path).endsWith('main.md')) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      return unlink(path);
+    });
+    try {
+      await privacy.deleteData();
+      expect(fs.readFileSync(join(dir, 'default', 'workspace', 'main.md'), 'utf8')).toBe('delivered instructions');
+    } finally {
+      busy.mockRestore();
+      await close();
+    }
+  });
+
+  test('erasure finishes the retired copies an earlier release left behind', async () => {
+    const { dir, privacy, close } = createErasable();
+    const retired = join(dir, `.retired-conversation-${Buffer.from('default').toString('base64url')}.11111111-1111-4111-8111-111111111111`);
+    fs.mkdirSync(join(retired, 'workspace'), { recursive: true });
+    fs.writeFileSync(join(retired, 'messages.json'), '[{"body":"erased earlier"}]');
+    try {
+      await privacy.deleteData();
+      expect(fs.existsSync(retired)).toBe(false);
+    } finally {
+      await close();
     }
   });
 });
