@@ -58,6 +58,8 @@ export const WS_EVENT = {
   ASK_USER_PROMPT: 'ask_user_prompt',
   /** Agent needs a yes/no confirmation: display confirm card. */
   CONFIRM_ACTION_PROMPT: 'confirm_action_prompt',
+  PROMPT_CLOSED: 'prompt_closed',
+  CONVERSATIONS_UPDATED: 'conversations_updated',
   /** Agent is showing an image inline in the chat thread. */
   SHOW_IMAGE: 'show_image',
   /** Agent sends a non-blocking notification/toast. */

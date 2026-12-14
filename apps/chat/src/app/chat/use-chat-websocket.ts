@@ -176,14 +176,26 @@ export function useChatWebSocket(
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
+    let promptSnapshot = 0;
+    let loadingPrompts = false;
     const refreshPrompts = async () => {
+      const request = ++promptSnapshot;
+      loadingPrompts = true;
       try {
         const res = await apiRequest(`/api/conversations/${encodeURIComponent(conversationId)}/live`);
         if (!res.ok) return;
         const snapshot = await res.json() as Pick<ServerMessage, 'pendingPrompts'>;
-        if (wsRef.current !== ws || !Array.isArray(snapshot.pendingPrompts)) return;
+        if (wsRef.current !== ws || request !== promptSnapshot || !Array.isArray(snapshot.pendingPrompts)) return;
         onLocalToolEventRef.current?.({ type: 'pending_prompts_snapshot', pendingPrompts: snapshot.pendingPrompts });
       } catch { /* A later reconnect can recover pending prompts. */ }
+      finally {
+        if (request === promptSnapshot) loadingPrompts = false;
+      }
+    };
+    const forwardPrompt = (event: ServerMessage) => {
+      onLocalToolEventRef.current?.(event);
+      // Prompt events have no revision. Supersede any overlapping snapshot.
+      if (loadingPrompts) void refreshPrompts();
     };
     ws.onopen = () => {
       if (wsRef.current !== ws) return;
@@ -382,8 +394,10 @@ export function useChatWebSocket(
       agent_mode_updated: (d) => {
         if (d.mode) setAgentMode(d.mode);
       },
-      ask_user_prompt: (d) => onLocalToolEventRef.current?.(d),
-      confirm_action_prompt: (d) => onLocalToolEventRef.current?.(d),
+      ask_user_prompt: forwardPrompt,
+      confirm_action_prompt: forwardPrompt,
+      [WS_EVENT.PROMPT_CLOSED]: forwardPrompt,
+      [WS_EVENT.CONVERSATIONS_UPDATED]: (d) => onMessageRef.current?.(d),
       show_image: (d) => onLocalToolEventRef.current?.(d),
       notify: (d) => onLocalToolEventRef.current?.(d),
       [WS_EVENT.PROVIDER_USAGE_UPDATED]: ({ providerUsage }) => {

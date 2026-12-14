@@ -226,7 +226,7 @@ describe('LocalMcpService', () => {
   });
 
   test('pending prompts survive snapshot reads and reject wrong scope, kind, and duplicate answers', async () => {
-    const { svc } = makeService(5000);
+    const { svc, events } = makeService(5000);
     const waiting = svc.handleToolCall({ requestId: 'fake-request', tool: LOCAL_TOOL.ASK_USER, args: { question: 'Name?' }, conversationId: 'thread-a' });
     const prompt = svc.pendingPrompts('thread-a')[0];
     expect(prompt).toMatchObject({ kind: 'question', question: 'Name?' });
@@ -239,6 +239,9 @@ describe('LocalMcpService', () => {
     expect((await waiting).ok).toBe(true);
     expect(svc.pendingPrompts('thread-a')).toEqual([]);
     expect(() => svc.resolveQuestion(prompt.promptId, { answer: 'twice' }, 'thread-a')).toThrow(ConflictException);
+    expect(events.filter(e => e.type === 'prompt_closed')).toEqual([
+      { type: 'prompt_closed', data: { promptId: prompt.promptId, conversationId: 'thread-a' } },
+    ]);
   });
 
   test('ask_user with empty question returns error immediately', async () => {
@@ -253,7 +256,7 @@ describe('LocalMcpService', () => {
   });
 
   test('ask_user times out after askTimeoutMs', async () => {
-    const { svc } = makeService(50);
+    const { svc, events } = makeService(50);
     const waiting = svc.handleToolCall({
       requestId: 'rt1',
       tool: LOCAL_TOOL.ASK_USER,
@@ -265,6 +268,7 @@ describe('LocalMcpService', () => {
     expect(res.error).toMatch(/Timed out/);
     expect(svc.pendingPrompts('default')).toEqual([]);
     expect(() => svc.resolveQuestion(prompt.promptId, { answer: 'Too late' })).toThrow(ConflictException);
+    expect(events.at(-1)).toEqual({ type: 'prompt_closed', data: { promptId: prompt.promptId } });
   });
 
   test('shutdown drops pending prompts and a new runtime starts with none', async () => {

@@ -339,7 +339,9 @@ export function ChatPage() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const handleLocalToolEvent = useCallback((data: ServerMessage) => {
-    if (data.type === 'pending_prompts_snapshot') {
+    if (data.type === 'prompt_closed' && data.promptId) {
+      setLocalToolItems(prev => prev.filter(i => !('questionId' in i) || i.questionId !== data.promptId));
+    } else if (data.type === 'pending_prompts_snapshot') {
       setLocalToolItems(prev => [
         ...prev.filter(i => i.kind === 'image'),
         ...(data.pendingPrompts ?? []).map(prompt => prompt.kind === 'question'
@@ -607,6 +609,7 @@ export function ChatPage() {
 
   const handleMessage = useCallback(
     (data: ServerMessage) => {
+      if (data.type === 'conversations_updated') void refreshConversations();
       if (data.type === 'message' && data.role && data.body !== undefined) {
         const payload = data as {
           id?: string;
@@ -661,7 +664,7 @@ export function ChatPage() {
         setCurrentEffort(data.effort);
       }
     },
-    [setCurrentEffort, setCurrentModel, setMessages],
+    [refreshConversations, setCurrentEffort, setCurrentModel, setMessages],
   );
 
   const handleConversationDeleted = useCallback(

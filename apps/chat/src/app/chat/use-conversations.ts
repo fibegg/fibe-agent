@@ -11,6 +11,7 @@ export interface ConversationMeta {
   hiddenWhenEmpty?: boolean;
   messageCount?: number;
   isProcessing?: boolean;
+  waitingForInput?: boolean;
 }
 
 interface UseConversationsResult {
@@ -96,6 +97,7 @@ export function useConversations(): UseConversationsResult {
   );
   const activeIdRef = useRef(activeId);
   const mountedRef = useRef(true);
+  const refreshId = useRef(0);
   const autoTitledRef = useRef(new Set<string>());
 
   const applyActiveConversation = useCallback((id: string): void => {
@@ -113,10 +115,12 @@ export function useConversations(): UseConversationsResult {
   }, []);
 
   const refresh = useCallback(async () => {
+    const id = ++refreshId.current;
     try {
       const res = await apiRequest('/api/conversations');
       if (!res.ok || !mountedRef.current) return;
       const parsed = (await res.json()) as ConversationMeta[];
+      if (!mountedRef.current || refreshId.current !== id) return;
       const data = Array.isArray(parsed) ? parsed : [];
       setConversations(data);
       // A bookmarked conversation may have been deleted.

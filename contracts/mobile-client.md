@@ -246,6 +246,12 @@ An unchanged `stream_end` event followed by an unchanged live snapshot of retain
 
 ## Recoverable prompts
 
+Clients may remove a card on `prompt_closed` by `promptId` after an answer on
+any client or expiry. It uses the original scope. The optional
+`conversations_updated` event invalidates the conversation list, which can
+include `waitingForInput: true` on rows with scoped prompts. Older clients
+can keep reading the existing live snapshot and handling stale replies.
+
 `GET /api/conversations/:id/live` retains all existing live fields and adds `pendingPrompts: [{ promptId, questionId, kind: "question", question, placeholder } | { promptId, questionId, kind: "confirmation", message, confirmLabel, cancelLabel }]` (conversationId may also be included). Prompts with no conversationId are included in every conversation snapshot and can be answered from any conversation; only prompts with an explicit conversationId enforce that scope. Prompts survive socket reconnect, until answered, timeout, or runtime shutdown; they are not durable across runtime restart.
 
 Prompt events `ask_user_prompt` / `confirm_action_prompt` include identical `promptId` and legacy `questionId`. Answer with WebSocket `answer_user_question` `{ promptId, answer }` or `confirm_action_response` `{ promptId, confirmed }`; legacy `questionId` is accepted as the same identity. REST: `POST /api/conversations/:id/prompts/:promptId/answer` with `{ answer: string }` or `{ confirmed: boolean }` returns 200 `{ accepted: true }`. For an existing conversation, unknown, expired, wrong-conversation, wrong-kind, or already answered prompt IDs return 409 `{ "error": "stale_prompt" }`. A missing conversation returns 404 `{ "statusCode": 404, "message": "Conversation not found", "error": "NotFoundException" }`. WebSocket replies use `error` events with `error: "stale_prompt", statusCode: 409`. Web refreshes live state on stale errors.

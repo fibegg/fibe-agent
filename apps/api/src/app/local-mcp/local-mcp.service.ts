@@ -279,7 +279,7 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
     const questionId = prompt.promptId;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(questionId);
+        this.closePrompt(prompt);
         reject(
           new Error(
             `Timed out waiting for operator reply (questionId=${questionId})`,
@@ -295,10 +295,22 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /**
-   * Resolves a pending ask_user / confirm_action promise.
-   * Called by OrchestratorService when the operator replies via WebSocket.
-   */
+  private closePrompt({ promptId, conversationId }: PendingPrompt): void {
+    this.pending.delete(promptId);
+    this.outbound$.next({
+      type: WS_EVENT.PROMPT_CLOSED,
+      data: { promptId, ...(conversationId ? { conversationId } : {}) },
+    });
+  }
+
+  waitingConversationIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const { prompt } of this.pending.values()) {
+      if (prompt.conversationId) ids.add(prompt.conversationId);
+    }
+    return ids;
+  }
+
   pendingPrompts(conversationId: string): PendingPrompt[] {
     return [...this.pending.values()].filter(p => !p.prompt.conversationId || p.prompt.conversationId === conversationId).map(p => ({ ...p.prompt }));
   }
@@ -311,7 +323,7 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException({ error: 'stale_prompt' });
     }
     clearTimeout(p.timer);
-    this.pending.delete(questionId);
+    this.closePrompt(p.prompt);
     p.resolve(payload);
   }
 

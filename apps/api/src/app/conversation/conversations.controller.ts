@@ -48,10 +48,12 @@ export class ConversationsController {
   ) {}
 
   @Get()
-  list(): ConversationMeta[] {
+  list(): (ConversationMeta & { waitingForInput?: boolean })[] {
+    const waiting = this.orchestrator.waitingConversationIds();
     return this.convManager.list().map((meta) => ({
       ...meta,
       isProcessing: this.sessionRegistry.isConversationProcessing(meta.id),
+      ...(waiting.has(meta.id) ? { waitingForInput: true } : {}),
     }));
   }
 

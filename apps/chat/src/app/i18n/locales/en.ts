@@ -1,4 +1,5 @@
 export const en = {
+  'chat.waitingForInput': 'Waiting for you',
   'usage.title': 'Provider usage',
   'usage.refresh': 'Refresh provider usage',
   'usage.status.healthy': 'Available',

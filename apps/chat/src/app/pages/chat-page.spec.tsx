@@ -519,6 +519,18 @@ describe('ChatPage', () => {
     );
   });
 
+  it('retires only the prompt answered on another client', () => {
+    render(<MemoryRouter><ChatPage /></MemoryRouter>);
+    const callback = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];
+    for (const id of ['one', 'two']) {
+      act(() => callback?.({ type: 'confirm_action_prompt', questionId: id, message: 'Continue ' + id, confirmLabel: 'Proceed ' + id }));
+    }
+    expect(screen.getByText('Proceed one')).toBeTruthy();
+    act(() => callback?.({ type: 'prompt_closed', promptId: 'one' }));
+    expect(screen.queryByText('Proceed one')).toBeNull();
+    expect(screen.getByText('Proceed two')).toBeTruthy();
+  });
+
   it('sends the stable promptId when answering a recovered confirmation', () => {
     render(<MemoryRouter><ChatPage /></MemoryRouter>);
     const callback = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];

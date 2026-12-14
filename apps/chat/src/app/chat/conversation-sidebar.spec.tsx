@@ -26,6 +26,12 @@ const props = {
   onDelete: vi.fn(),
 };
 
+it('marks a conversation waiting for an answer without changing its title', () => {
+  render(<I18nProvider><ConversationSidebar {...props} conversations={[{ ...conversations[0], waitingForInput: true }]} /></I18nProvider>);
+  expect(screen.getByText('Waiting for you')).toBeTruthy();
+  expect(screen.getByText('Default')).toBeTruthy();
+});
+
 function ConnectedSidebar() {
   const chat = useConversations();
   return (

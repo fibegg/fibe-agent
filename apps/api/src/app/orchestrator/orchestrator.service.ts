@@ -198,6 +198,12 @@ export class OrchestratorService implements OnModuleInit {
           event.type,
           data,
         );
+        if (event.type === WS_EVENT.ASK_USER_PROMPT ||
+            event.type === WS_EVENT.CONFIRM_ACTION_PROMPT ||
+            event.type === WS_EVENT.PROMPT_CLOSED) {
+          // Other conversations need only a sidebar refresh, never prompt data.
+          this.sessionRegistry.broadcast(WS_EVENT.CONVERSATIONS_UPDATED, {});
+        }
       } else {
         this.sessionRegistry.broadcast(event.type, data);
       }
@@ -2173,6 +2179,10 @@ export class OrchestratorService implements OnModuleInit {
     const value = this.effortStore.set(effort);
     await this.effortStore.flush();
     this.sessionRegistry.broadcast(WS_EVENT.EFFORT_UPDATED, { effort: value });
+  }
+
+  waitingConversationIds(): Set<string> {
+    return this.localMcp.waitingConversationIds();
   }
 
   pendingPrompts(conversationId: string) {

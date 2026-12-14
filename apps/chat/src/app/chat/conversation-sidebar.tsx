@@ -157,8 +157,8 @@ const ConversationItem = memo(function ConversationItem({
             {conv.title}
           </p>
         )}
-        <p className="mt-0.5 text-[10px] text-muted-foreground/50">
-          {timeAgo(conv.lastMessageAt, t)}
+        <p className={conv.waitingForInput ? 'mt-0.5 text-[11px] font-medium text-primary' : 'mt-0.5 text-[10px] text-muted-foreground/50'}>
+          {conv.waitingForInput ? t('chat.waitingForInput') : timeAgo(conv.lastMessageAt, t)}
         </p>
       </div>
 

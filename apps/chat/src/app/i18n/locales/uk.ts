@@ -1,6 +1,7 @@
 import type { TranslationKey } from './en';
 
 export const uk: Record<TranslationKey, string> = {
+  'chat.waitingForInput': 'Очікує на вашу відповідь',
   'usage.title': 'Використання провайдера',
   'usage.refresh': 'Оновити дані про використання',
   'usage.status.healthy': 'Доступно',

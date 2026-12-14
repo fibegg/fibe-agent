@@ -29,7 +29,7 @@ async function createApp(agentPassword?: string): Promise<NestFastifyApplication
         },
       },
       { provide: SessionRegistryService, useValue: { isConversationProcessing: () => false } },
-      { provide: OrchestratorService, useValue: {} },
+      { provide: OrchestratorService, useValue: { waitingConversationIds: () => new Set() } },
       { provide: ProviderTrafficStoreService, useValue: {} },
     ],
   }).compile();
