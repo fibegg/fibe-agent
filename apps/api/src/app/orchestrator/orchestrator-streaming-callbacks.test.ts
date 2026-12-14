@@ -21,6 +21,7 @@ describe('createStreamingCallbacks', () => {
     deps = {
       send: (type, data) => sent.push({ type, data }),
       activityStore: {
+        setProgress: () => undefined,
         appendEntry: (id: string, entry: Record<string, unknown>) => activityEntries.push({ id, entry }),
       } as never,
       getCurrentActivityId: () => currentActivityId,
@@ -29,6 +30,17 @@ describe('createStreamingCallbacks', () => {
       clearReasoningText: () => { reasoningBuf = ''; },
       setLastStreamUsage: (u) => { lastUsage = u; },
     };
+  });
+
+  test('keeps Gemini descriptions and role metadata across terminal tool events', () => {
+    const cb = createStreamingCallbacks(deps);
+    cb.onPlan?.([{ description: 'Read project', status: 'in_progress' }]);
+    cb.onToolProgress?.({ id: 'a', status: 'running', name: 'Agent', role: 'Explore', model: 'haiku' });
+    cb.onToolProgress?.({ id: 'a', status: 'completed' });
+    expect(sent.at(-1)?.data?.progress).toMatchObject({
+      plan: [{text: 'Read project',status:'in_progress'}],
+      tools: [{id:'a',status:'completed',role:'Explore',model:'haiku'}],
+    });
   });
 
   test('publishes bounded activity snapshots with redacted commands, results and plan updates', () => {

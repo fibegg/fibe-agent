@@ -34,7 +34,9 @@ export function TurnProgressRow({
     if (tool.command) return tool.command;
     if (tool.query) return t('progress.search', { query: tool.query });
     if (tool.path) return tool.path;
-    if (tool.name === 'collabAgentToolCall') return t('progress.subAgent');
+    if (tool.role || tool.name === 'collabAgentToolCall') {
+      return [t('progress.subAgent'), tool.role, tool.model].filter(Boolean).join(' · ');
+    }
     return tool.name;
   };
   const summary = live ? current?.text || (last && toolLabel(last)) : '';

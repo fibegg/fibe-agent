@@ -32,6 +32,7 @@ export interface FibeSettings {
 
   cliVersion?: string;
   providerArgs?: Record<string, unknown>;
+  subagentModels?: Record<string, string>;
   skillToggles?: Record<string, unknown>;
   syscheckEnabled?: boolean;
 
@@ -185,6 +186,8 @@ function promoteToEnv(s: FibeSettings): string[] {
   set('FRAME_ANCESTORS', s.frameAncestors);
 
   set('FIBE_CLI_VERSION', s.cliVersion);
+  if (s.subagentModels !== undefined)
+    set('SUBAGENT_MODELS', JSON.stringify(s.subagentModels));
   if (s.providerArgs !== undefined)
     set('PROVIDER_ARGS', JSON.stringify(s.providerArgs));
   if (s.skillToggles !== undefined)

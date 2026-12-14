@@ -1,3 +1,4 @@
+import { opencodeRoles, subagentModels } from './subagent-models';
 import { formQuestions } from '../local-mcp/question-form';
 import { sanitizeLogValue } from './sanitize-log-value';
 import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
@@ -1050,6 +1051,8 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       }
     }
     OpencodeStrategy.applyYoloConfigContent(env);
+    const agent = opencodeRoles(subagentModels(env.SUBAGENT_MODELS));
+    if (Object.keys(agent).length) OpencodeStrategy.mergeConfigContent(env, { agent });
     OpencodeStrategy.useInstalledDockerMcp(env);
     const storedAuth = this.getStoredAuth();
 
@@ -2593,9 +2596,11 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     const input = asRecord(part.state?.input);
     const query = input.query ?? input.pattern;
     const status = part.state?.status;
+    const role = part.tool === 'task' && typeof input.subagent_type === 'string' ? input.subagent_type : undefined;
     if (part.tool === 'todowrite' && status !== 'error') state.callbacks?.onPlan?.(input.todos);
     state.callbacks?.onToolProgress?.({
       id: part.callID || part.id, name: part.tool ?? part.state?.title,
+      role, model: role ? opencodeRoles(subagentModels())[role]?.model : undefined,
       query: typeof query === 'string' ? query : undefined,
       status: status === 'error' || status === 'failed' ? 'failed' : status === 'completed' ? 'completed' : 'running',
       command: typeof input.command === 'string' ? input.command : undefined,

@@ -39,6 +39,7 @@ describe('RuntimeConfigController', () => {
       lockChatModel: false,
       structuredOutput: false,
       questionForms: true,
+      fileCheckpoints: true,
       sessionActions: false,
       requestReplyLink: true,
     });

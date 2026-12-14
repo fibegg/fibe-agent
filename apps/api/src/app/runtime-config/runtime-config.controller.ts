@@ -13,6 +13,7 @@ export interface RuntimeConfig {
   structuredOutput: boolean;
   requestReplyLink: boolean;
   questionForms: boolean;
+  fileCheckpoints: boolean;
   sessionActions: boolean;
 }
 
@@ -56,6 +57,7 @@ export class RuntimeConfigController {
     const strategy = this.strategyRegistry.resolveStrategy();
     return {
       questionForms: true,
+      fileCheckpoints: true,
       sessionActions: !!strategy.forkSession || !!strategy.compactSession,
       userAvatarUrl: process.env.USER_AVATAR_URL?.trim() || null,
       userAvatarBase64: process.env.USER_AVATAR_BASE64?.trim() || null,

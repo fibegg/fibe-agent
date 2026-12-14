@@ -27,6 +27,7 @@ Several values that look like env vars are Fibe settings first:
 | --- | --- | --- |
 | `agentPassword` | `AGENT_PASSWORD` | Enables API and WebSocket bearer-token auth. Configure this in `fibe.yml` or `FIBE_SETTINGS_JSON`. |
 | `modelOptions` | `MODEL_OPTIONS` | Comma-separated string or YAML/JSON list returned by `GET /api/model-options`. |
+| `subagentModels` | `SUBAGENT_MODELS` | Optional map of native sub-agent role names to model IDs. The environment value is JSON. See [role models](#role-models). |
 | `defaultModel` | `DEFAULT_MODEL` | Initial model; falls back to the first `modelOptions` entry. |
 | `dataDir` | `DATA_DIR` | Base persistence dir, default `<cwd>/data`. |
 | `systemPrompt` | `SYSTEM_PROMPT` | Inline prompt content from `fibe.yml` or `FIBE_SETTINGS_JSON`; settings promotion exposes it to child processes. A bare process env value is not a direct API input. If absent, the API loads the bundled `dist/assets/SYSTEM_PROMPT.md`. |
@@ -35,6 +36,36 @@ Several values that look like env vars are Fibe settings first:
 | `websocketMaxConnections` | `WEBSOCKET_MAX_CONNECTIONS` | Maximum connected chat WebSockets before oldest-client eviction; default `5`. |
 
 Direct process inputs include `PORT`, `PLAYGROUNDS_DIR`, `LOG_LEVEL`, `AGENT_PROVIDER`, `AGENT_AUTH_MODE`, provider keys, `FIBE_API_KEY`, `FIBE_DOMAIN`, `FIBE_AGENT_ID`, `CONVERSATION_ID`, CORS and frame settings, and provider runtime values such as `SESSION_DIR`.
+
+## Role models
+
+Configure `subagentModels` in `fibe.yml` or `FIBE_SETTINGS_JSON` when starting
+an Agent. The setting applies to all its conversations. An explicit
+`SUBAGENT_MODELS` takes precedence. Unlisted roles keep provider defaults.
+The primary model, effort, approval policy and decision to delegate stay
+with their existing controls. The Agent does not launch extra workers.
+
+| Provider | Example | Behavior |
+| --- | --- | --- |
+| Claude Code | `{"Explore":"haiku","Plan":"sonnet"}` | Set the model on matching Agent and Task calls through the SDK pre-tool hook. Existing prompts and tool lists stay in place. |
+| Codex | `{"explorer":"gpt-5.4-mini","worker":"gpt-5.4"}` | Pass a private model-only TOML file as each role’s `config_file` to app-server and exec. This replaces any custom config file binding for that role. Use one configuration source per role. |
+| OpenCode | `{"explore":"openai/gpt-5.4-mini"}` | Merge sub-agent models into the native agent map. Use provider-qualified IDs. Built-in primary and internal roles are excluded. |
+
+Other providers ignore the setting. Use the role spelling and model IDs
+supported by the installed provider and account. Role names are case-sensitive,
+start with an ASCII letter and contain up to 64 letters, digits, underscores
+or hyphens. Invalid entries are ignored. Up to 32 entries are accepted.
+Provider model availability is checked by the provider when it runs a task.
+Tool activity may include optional `role` and `model` fields for delegated work.
+They identify the requested model when known, including any configured override.
+
+Claude task lists are updated from successful task results. Nested tool
+activity stays visible, while child text is kept out of the parent reply.
+Claude queries close between turns. Tools requiring a persistent listener
+cannot deliver later notifications. To hide them on a specific installation,
+set `providerArgs.disallowedTools` to
+`"Monitor,CronCreate,ScheduleWakeup,PushNotification,RemoteTrigger"`.
+The default tool list is unchanged.
 
 ## REST endpoints
 
@@ -117,7 +148,7 @@ Send endpoints return `400` for empty text, `403` when provider authentication i
 
 ## File checkpoints
 
-Git diff advertises `fileCheckpoints: true` on supporting Agents. In Chat,
+Runtime config and Git diff advertise `fileCheckpoints: true` on supporting Agents. In Chat,
 open **Git diff → Checkpoints** to save a point or select one, review the
 file operations and choose which files to restore. **Before restore** recovers
 the previous contents. Chat history, provider sessions, commits, the Git

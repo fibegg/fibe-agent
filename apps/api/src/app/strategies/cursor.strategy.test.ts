@@ -181,6 +181,18 @@ describe('handleCursorExecJsonLine', () => {
     expect(spy.chunks).toEqual(['repeat']);
   });
 
+  test('accepts native todo cards and tool ids inside Cursor arguments', () => {
+    const state = freshState();
+    const tools: unknown[] = [];
+    const plans: unknown[] = [];
+    const todos = [{content:'Review',status:'pending'}];
+    handleCursorExecJsonLine(JSON.stringify({type:'tool_call',subtype:'started',
+      tool_call:{todoWriteToolCall:{args:{toolCallId:'native',todos}}}}), state,
+      { onChunk: () => undefined, onToolProgress: t => tools.push(t), onPlan: p => plans.push(p) });
+    expect(tools[0]).toMatchObject({name:'todoWriteToolCall',status:'running',id:'native'});
+    expect(plans).toEqual([todos]);
+  });
+
   test('tool calls emit file events for file tools', () => {
     const state = freshState();
     const spy = createSpy();

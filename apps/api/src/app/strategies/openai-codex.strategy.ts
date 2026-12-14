@@ -1,3 +1,4 @@
+import { codexRoleArgs } from './subagent-models';
 import { codexAnswers, elicit } from './provider-questions';
 import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
 import { sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
@@ -284,6 +285,7 @@ interface CodexAppServerTurnState {
 
 interface CodexThreadItem {
   phase?: string;
+  model?: string | null;
   id?: string;
   type?: string;
   text?: string;
@@ -620,7 +622,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     sessionId: string | null,
   ): string[] {
     const modelArgs = this.getModelArgs(model);
-    const providerTokens = buildProviderArgs(CODEX_PROVIDER_ARGS_CONFIG);
+    const providerTokens = [...buildProviderArgs(CODEX_PROVIDER_ARGS_CONFIG), ...codexRoleArgs()];
     if (sessionId) {
       return [
         'exec',
@@ -1177,7 +1179,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
   private createAppServer(usageOnly = false, callbacks?: StreamingCallbacks): JsonLineRpcProcess {
     return new JsonLineRpcProcess(
       getCodexCommand(),
-      ['app-server', '--listen', 'stdio://'],
+      ['app-server', '--listen', 'stdio://', ...(usageOnly ? [] : codexRoleArgs())],
       {
         env: {
           ...process.env,
@@ -1401,7 +1403,9 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     if (item.id && ['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'collabAgentToolCall'].includes(item.type)) {
       const failed = item.error || item.exitCode || ['failed', 'declined', 'cancelled'].includes(item.status ?? '');
       turn.callbacks?.onToolProgress?.({
-        id: item.id, name: item.type === 'commandExecution' ? 'command' : item.tool ?? item.type,
+        id: item.id, name: item.type === 'commandExecution' ? 'command' :
+          item.type === 'collabAgentToolCall' ? item.type : item.tool ?? item.type,
+        model: item.type === 'collabAgentToolCall' ? item.model ?? undefined : undefined,
         status: failed ? 'failed' : completed ? 'completed' : 'running',
         command: item.command, output: item.aggregatedOutput ?? undefined,
         query: item.type === 'webSearch' ? item.query : undefined,

@@ -52,7 +52,9 @@ An attachment-only send with a document data URL or a missing upload returns 400
 
 Clients may ignore [turn progress](../docs/API.md#turn-progress). When supported,
 replace the matching activity's optional `progress` field on each `turn_progress`
-event. A missing field means no progress is available. The Agent expects no
+event. Delegated tool entries can carry optional `role` and `model` labels.
+These are display values. They do not change the conversation model.
+A missing field means no progress is available. The Agent expects no
 acknowledgment. Diff review comments are composed locally and sent as ordinary
 Chat text only when the user sends the draft.
 
@@ -256,6 +258,15 @@ Live and streamed queue entries can include `canSteer: true` for eligible
 immediate steering attempts. A successful explicit removal can include
 `removedMessageId` on `queue_updated`. Both fields are optional. Clients
 should keep history rows when a queued entry simply begins execution.
+
+## File checkpoints
+
+An Agent advertising `fileCheckpoints: true` in runtime config accepts
+[checkpoint operations](../docs/API.md#file-checkpoints) on linked
+Repositories. Hide this control when the flag is missing. Bind the preview
+to the conversation and Repository that opened it. Restore only explicitly
+selected eligible paths, with the reviewed revision and confirmation.
+A conflict invalidates the preview. Never retry a restore automatically.
 
 ## Recoverable prompts
 

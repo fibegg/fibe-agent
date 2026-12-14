@@ -79,6 +79,13 @@ test('shows live progress and adds line comments to one unsent draft', async ({
       plan: [{ text: 'Check changes', status: 'completed' }],
       tools: [
         {
+          id: 'sub',
+          name: 'Agent',
+          role: 'Explore',
+          model: 'haiku',
+          status: 'completed',
+        },
+        {
           id: 't',
           name: 'Shell',
           command: 'npm test',
@@ -91,6 +98,7 @@ test('shows live progress and adds line comments to one unsent draft', async ({
     },
   });
   await expect(page.getByText('Plan 1/1')).toBeVisible();
+  await expect(page.getByText('Sub-agent · Explore · haiku')).toBeVisible();
   await page
     .locator('details li')
     .getByText('npm test', { exact: true })

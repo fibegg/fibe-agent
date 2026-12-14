@@ -251,6 +251,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       notify('item/completed', { ...scope, item: { ...command, durationMs: 42, exitCode: 1, aggregatedOutput: 'failed' } });
       notify('item/completed', { ...scope, item: { id: 'edit', type: 'fileChange', changes: [{ path: 'example.ts', diff: '+test' }] } });
       notify('item/completed', { ...scope, item: { id: 'search', type: 'webSearch', query: 'example' } });
+      notify('item/completed', { ...scope, item: { id: 'delegate', type: 'collabAgentToolCall', tool: 'spawnAgent', model:'small', prompt:'private' } });
       console.log(JSON.stringify({ id: 'input', method: 'item/tool/requestUserInput', params: { ...scope, questions: [{id:'db', question:'Database?', options:[{label:'SQLite'}]}] } }));
     } else if (process.env.CODEX_FAKE_MODE !== 'complete-on-steer') {
       setTimeout(() => completeTurn(msg.params.threadId), delay);
@@ -1519,6 +1520,8 @@ describe('OpenaiCodexStrategy', () => {
     expect(tools[1]).toMatchObject({ id: 'cmd', durationMs: 42, exitCode: 1, status: 'failed', output: 'failed' });
     expect(tools[2]).toMatchObject({ id: 'edit', path: 'example.ts', diff: '+test' });
     expect(tools[3]).toMatchObject({ id: 'search', query: 'example' });
+    expect(tools[4]).toMatchObject({ id: 'delegate', name:'collabAgentToolCall', model:'small' });
+    expect(JSON.stringify(tools)).not.toContain('private');
     expect(readJsonl(requests)).toEqual(expect.arrayContaining([
       expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ approvalPolicy: 'never', sandbox: 'danger-full-access',
         config: { 'features.default_mode_request_user_input': true } }) }),

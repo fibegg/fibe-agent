@@ -13,7 +13,7 @@ function planSteps(value: unknown): PlanStep[] | undefined {
   const steps: PlanStep[] = [];
   for (const raw of value.slice(0, 50)) {
     if (!raw || typeof raw !== 'object') continue;
-    const text = preview(raw.step ?? raw.content ?? raw.text);
+    const text = preview(raw.step ?? raw.content ?? raw.text ?? raw.description);
     if (!text) continue;
     const status = String(raw.status ?? '')
       .replace(/_/g, '')
@@ -60,7 +60,7 @@ export function createProgressCallbacks(
       )
         return;
       const tool: ToolActivity = { ...previous, id, name, status };
-      for (const key of ['path', 'command', 'query', 'parentId'] as const) {
+      for (const key of ['path', 'command', 'query', 'parentId', 'role', 'model'] as const) {
         const value = preview(update[key]);
         if (value) tool[key] = value;
       }

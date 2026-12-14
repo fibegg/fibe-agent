@@ -686,6 +686,25 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
             return;
           }
           if (text.includes('/compact')) yield { type: 'system', subtype: 'compact_boundary' };
+          if (text.includes('role probe')) {
+            yield { type: 'assistant', message: { content: [
+              { type: 'tool_use', id: 'todo', name: 'TaskCreate', input: { subject: 'Verify' } },
+              { type: 'tool_use', id: 'agent', name: 'Agent', input: { subagent_type: 'Explore' } },
+            ] } };
+            yield { type: 'user', tool_use_result: {task: {id:'7'}}, message: { content: [
+              { type: 'tool_result', tool_use_id: 'todo', content: 'ok' },
+            ] } };
+            yield { type: 'assistant', parent_tool_use_id: 'agent', message: { content: [
+              { type: 'text', text: 'child answer' },
+              { type: 'tool_use', id: 'nested', name: 'TodoWrite', input: { todos: [] } },
+            ] } };
+            yield { type: 'assistant', message: { content: [
+              { type: 'tool_use', id: 'update', name: 'TaskUpdate', input: { taskId:'7',status:'completed' } },
+            ] } };
+            yield { type: 'user', message: { content: [
+              { type: 'tool_result', tool_use_id: 'update', content: 'ok' },
+            ] } };
+          }
           if (text.includes('show progress')) {
             yield { type: 'assistant', parent_tool_use_id: 'agent', message: { content: [
               { type: 'tool_use', id: 'list', name: 'TodoWrite', input: { todos: [{ content: 'Test', status: 'in_progress' }] } },
@@ -763,10 +782,38 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
     const result = await options.canUseTool?.('AskUserQuestion', input, {signal:new AbortController().signal, toolUseID:'q'});
     expect(result).toMatchObject({behavior:'allow',updatedInput:{answers:{'Checks?':'Tests, Lint'}}});
     expect(options.permissionMode).toBe('bypassPermissions');
+    expect(options.disallowedTools).toBeUndefined();
+    expect(options.hooks).toBeUndefined();
     expect(await strategy.forkSession()).toBe('session-0-fork');
     await strategy.compactSession('');
     expect(queryCalls[1].options.resume).toBe('session-0');
     expect(receivedPrompts.at(-1)).toContain('/compact');
+  });
+
+  test('applies role models without leaking child answers or replacing the main task list', async () => {
+    const previous = process.env.SUBAGENT_MODELS;
+    try {
+      process.env.SUBAGENT_MODELS = '{"Explore":"haiku"}';
+      const plans: unknown[] = [];
+      const tools: unknown[] = [];
+      const chunks: string[] = [];
+      await makeStrategy(false, tmpDir).executePromptStreaming('role probe', 'opus', chunk => chunks.push(chunk), {
+        onPlan: plan => plans.push(plan), onToolProgress: tool => tools.push(tool),
+      });
+      const options = queryCalls[0].options as import('@anthropic-ai/claude-agent-sdk').Options;
+      expect(options.permissionMode).toBe('bypassPermissions');
+      expect(options.model).toBe('opus');
+      const hook = options.hooks?.PreToolUse?.[0].hooks[0];
+      expect(await hook?.({ hook_event_name:'PreToolUse', tool_name:'Agent',
+        tool_input:{subagent_type:'Explore',prompt:'read'} } as never, 'agent', {signal:new AbortController().signal}))
+        .toEqual({hookSpecificOutput:{hookEventName:'PreToolUse', updatedInput:{subagent_type:'Explore',prompt:'read',model:'haiku'}}});
+      expect(tools[1]).toMatchObject({role:'Explore',model:'haiku'});
+      expect(chunks.join('')).not.toContain('child answer');
+      expect(plans).toEqual([[{content:'Verify',status:'pending'}],[{content:'Verify',status:'completed'}]]);
+    } finally {
+      if (previous === undefined) delete process.env.SUBAGENT_MODELS;
+      else process.env.SUBAGENT_MODELS = previous;
+    }
   });
 
   test('tracks Claude todos and nested tool results with bypass permissions', async () => {

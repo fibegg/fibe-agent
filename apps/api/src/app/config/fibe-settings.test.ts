@@ -289,6 +289,7 @@ describe('applyFibeSettings', () => {
     'FIBE_OCR_CONVERSION_MAX_OUTPUT_BYTES',
     'FIBE_CLI_VERSION',
     'PROVIDER_ARGS',
+    'SUBAGENT_MODELS',
     'SKILL_TOGGLES',
     'SYSCHECK_ENABLED',
     'AGENT_CREDENTIALS_JSON',
@@ -328,6 +329,15 @@ describe('applyFibeSettings', () => {
       else process.env[k] = v;
     }
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('promotes per-role model settings without overwriting an environment override', () => {
+    writeFileSync(localYml, 'subagentModels:\n  Explore: haiku\n');
+    applyFibeSettings();
+    expect(process.env.SUBAGENT_MODELS).toBe('{"Explore":"haiku"}');
+    process.env.SUBAGENT_MODELS = '{"Plan":"opus"}';
+    applyFibeSettings();
+    expect(process.env.SUBAGENT_MODELS).toBe('{"Plan":"opus"}');
   });
 
   test('promotes agentProvider to AGENT_PROVIDER', () => {

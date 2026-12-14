@@ -386,6 +386,7 @@ describe('OpencodeStrategy', () => {
     'OPENCODE_FAKE_REPLAY_PREVIOUS_EVENTS',
     'OPENCODE_FAKE_REQUESTS_PATH',
     'OPENCODE_CONFIG_CONTENT',
+    'SUBAGENT_MODELS',
     'OPENCODE_AGENT_TRANSPORT',
     'OPENCODE_USE_APP_SERVER',
     'OPENCODE_APP_SERVER_TURN_TIMEOUT_MS',
@@ -681,6 +682,15 @@ describe('OpencodeStrategy', () => {
     expect(config.provider.anthropic.options.baseURL).toBe(
       'https://anthropic-proxy.example.test/v1',
     );
+  });
+
+  test('merges subagent models without losing role settings or changing permissions', () => {
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({agent:{explore:{description:'Existing'},build:{model:'main'}}});
+    process.env.SUBAGENT_MODELS = JSON.stringify({explore:'openai/small',build:'bad/change',reviewer:'not-qualified'});
+    const env = (makeStrategy() as unknown as { buildOpencodeEnv: () => NodeJS.ProcessEnv }).buildOpencodeEnv();
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}');
+    expect(config.permission).toBe('allow');
+    expect(config.agent).toEqual({explore:{description:'Existing',mode:'subagent',model:'openai/small'},build:{model:'main'}});
   });
 
   test('stored custom-gemini provider metadata maps base URL config to OpenCode google provider', () => {
@@ -1812,6 +1822,7 @@ describe('OpencodeStrategy app-server SSE filtering', () => {
     'OPENCODE_FAKE_MODE',
     'OPENCODE_FAKE_REQUESTS_PATH',
     'OPENCODE_CONFIG_CONTENT',
+    'SUBAGENT_MODELS',
     'OPENCODE_USE_APP_SERVER',
     'OPENCODE_FAKE_SESSION_ID',
   ] as const;

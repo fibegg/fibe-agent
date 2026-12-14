@@ -30,6 +30,8 @@ export interface ToolActivity {
   exitCode?: number;
   durationMs?: number;
   parentId?: string;
+  role?: string;
+  model?: string;
 }
 
 export interface TurnProgress {

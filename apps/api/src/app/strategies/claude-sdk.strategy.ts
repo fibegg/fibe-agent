@@ -1,3 +1,5 @@
+import { ClaudeTasks } from './claude-tasks';
+import { claudeRoleHooks, subagentModels } from './subagent-models';
 import { claudeAnswers, elicit } from './provider-questions';
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { readUsageCommand } from '../provider-usage/provider-usage-command';
@@ -307,6 +309,8 @@ interface ClaudeSdkConversationRecord {
 }
 
 interface StreamTurnState {
+  tasks?: ClaudeTasks;
+  hasParentPlan?: boolean;
   inThinking: boolean;
   currentToolBlock: { name?: string; inputStr: string } | null;
   usage: { inputTokens: number; outputTokens: number } | null;
@@ -967,6 +971,7 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
         runtimeOptions?.effort ?? process.env.CLAUDE_EFFORT,
       ),
       permissionMode: 'bypassPermissions',
+      ...claudeRoleHooks(subagentModels()),
       canUseTool: async (tool, input, { signal }) => {
         if (tool === 'AskUserQuestion') return claudeAnswers(input, ask, signal);
         return { behavior: 'allow', updatedInput: input };
@@ -1059,8 +1064,18 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
     onChunk: (chunk: string) => void,
     callbacks?: StreamingCallbacks,
   ): void {
-    const nextSessionId = messageSessionId(message);
+    const nested = 'parent_tool_use_id' in message && !!message.parent_tool_use_id;
+    const nextSessionId = nested ? null : messageSessionId(message);
     if (nextSessionId) state.sessionId = nextSessionId;
+
+    if (message.type === 'system' &&
+        (message.subtype === 'task_started' || message.subtype === 'task_progress') &&
+        message.tool_use_id && message.subagent_type) {
+      callbacks?.onToolProgress?.({
+        id: message.tool_use_id, name: 'Agent', status: 'running',
+        role: message.subagent_type, model: subagentModels().get(message.subagent_type),
+      });
+    }
 
     // The complete SDK blocks carry stable tool identities, unlike partial
     // JSON deltas. Keep the existing streamed tool notifications intact.
@@ -1070,15 +1085,31 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
         if (block.type === 'tool_use') {
           const input = asRecord(block.input);
           const query = input.query ?? input.pattern;
-          if (block.name === 'TodoWrite') callbacks?.onPlan?.(input.todos);
+          const role = ['Agent', 'Task'].includes(block.name) && typeof input.subagent_type === 'string'
+            ? input.subagent_type : undefined;
+          if (!nested && block.name.startsWith('Task')) {
+            (state.tasks ??= new ClaudeTasks()).start(block.id, block.name, input);
+          }
+          if (block.name === 'TodoWrite' && (!nested || !state.hasParentPlan)) {
+            if (!nested) state.hasParentPlan = true;
+            callbacks?.onPlan?.(input.todos);
+          }
           callbacks?.onToolProgress?.({
             id: block.id, name: block.name, status: 'running',
+            role, model: role ? subagentModels().get(role) ?? (typeof input.model === 'string' ? input.model : undefined) : undefined,
             query: typeof query === 'string' ? query : undefined,
             command: typeof input.command === 'string' ? input.command : undefined,
             path: typeof input.file_path === 'string' ? input.file_path : undefined,
             parentId: message.parent_tool_use_id ?? undefined,
           });
         } else if (block.type === 'tool_result') {
+          if (!nested && message.type === 'user') {
+            const plan = state.tasks?.finish(block.tool_use_id, !!block.is_error, message.tool_use_result, block.content);
+            if (plan) {
+              state.hasParentPlan = true;
+              callbacks?.onPlan?.(plan);
+            }
+          }
           callbacks?.onToolProgress?.({
             id: block.tool_use_id, status: block.is_error ? 'failed' : 'completed',
             output: typeof block.content === 'string' ? block.content : undefined,
@@ -1087,6 +1118,8 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
       }
     }
 
+    // Child text, reasoning and partial JSON do not belong to the parent reply.
+    if (nested) return;
     if (message.type === 'assistant') {
       const error = message.error;
       if (error) state.errorText += `${state.errorText ? '\n' : ''}${error}`;

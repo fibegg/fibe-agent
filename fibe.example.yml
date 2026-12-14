@@ -141,6 +141,14 @@
 #   max-tokens: 8192
 #   permission-mode: plan
 
+# Optional sub-agent model overrides. Use native role names for this Agent's provider.
+# Claude Code example (case-sensitive):
+# subagentModels:
+#   Explore: haiku
+#   Plan: sonnet
+# Codex example: subagentModels: { explorer: gpt-5.4-mini, worker: gpt-5.4 }
+# OpenCode example: subagentModels: { explore: openai/gpt-5.4-mini }
+
 # Toggle individual agent skills on or off.
 # skillToggles:
 #   web-search: true

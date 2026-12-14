@@ -74,6 +74,11 @@ interface CursorToolCallArgs {
   filePath?: string;
   command?: string;
   toolCallId?: string;
+  query?: string;
+  pattern?: string;
+  todos?: unknown;
+  subagentType?: string;
+  subagent_type?: string;
 }
 
 interface CursorToolCall {
@@ -116,6 +121,7 @@ export interface CursorExecJsonState {
 
 export interface CursorExecJsonHandlers {
   onToolProgress?: StreamingCallbacks['onToolProgress'];
+  onPlan?: StreamingCallbacks['onPlan'];
   onChunk: (chunk: string) => void;
   onReasoningStart?: () => void;
   onReasoningChunk?: (text: string) => void;
@@ -212,10 +218,16 @@ export function handleCursorExecJsonLine(
       return;
     }
 
-    if (type === 'tool_call' && event.call_id && (event.subtype === 'started' || event.subtype === 'completed')) {
+    if (type === 'tool_call' && (event.subtype === 'started' || event.subtype === 'completed')) {
       const args = getToolArgs(event.tool_call);
-      handlers.onToolProgress?.({
-        id: event.call_id, name: getToolName(event.tool_call),
+      const name = getToolName(event.tool_call);
+      if (name && /^(?:todoWrite|writeTodos)ToolCall$/i.test(name) && Array.isArray(args?.todos) && !event.is_error && !event.error) {
+        handlers.onPlan?.(args.todos);
+      }
+      const id = event.call_id || args?.toolCallId;
+      if (id) handlers.onToolProgress?.({
+        id, name, query: args?.query ?? args?.pattern,
+        role: args?.subagentType ?? args?.subagent_type,
         status: event.is_error || event.error ? 'failed' : event.subtype === 'completed' ? 'completed' : 'running',
         path: args?.path ?? args?.filePath, command: args?.command,
       });
@@ -669,6 +681,7 @@ export class CursorStrategy extends AbstractCLIStrategy {
           onReasoningEnd: callbacks?.onReasoningEnd,
           onTool: callbacks?.onTool,
           onToolProgress: callbacks?.onToolProgress,
+          onPlan: callbacks?.onPlan,
           onUsage: callbacks?.onUsage,
           onProviderTokens: (tokens) => { providerTokens = tokens; },
           onSessionId: (sessionId) => {
