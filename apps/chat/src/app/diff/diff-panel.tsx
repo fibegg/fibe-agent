@@ -9,6 +9,8 @@ import {
   GitCompareArrows,
   GitPullRequest,
   Loader2 as SpinnerIcon,
+  MessageSquarePlus,
+  X,
   RefreshCw,
   Square,
   Upload,
@@ -16,6 +18,7 @@ import {
 import { API_PATHS } from '@shared/api-paths';
 import { apiRequest } from '../api-url';
 import { useT, type TranslationKey } from '../i18n';
+import { diffLines, type DiffComment } from './diff-comments';
 
 interface ChangedFile {
   path: string;
@@ -153,7 +156,15 @@ async function responseErrorMessage(res: Response): Promise<string> {
 
 const POLL_MS = 5000;
 
-export function DiffPanel() {
+export function DiffPanel({
+  comments = [],
+  onComments,
+  onReview,
+}: {
+  comments?: DiffComment[];
+  onComments?: (items: DiffComment[]) => void;
+  onReview?: (message: string) => void;
+}) {
   const t = useT();
   const [result, setResult] = useState<DiffResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -225,6 +236,7 @@ export function DiffPanel() {
       const res = await apiRequest(path, { signal: ac.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as DiffResult;
+      if (ac.signal.aborted) return;
       setResult(data);
       setSelectedFiles((current) => {
         const known = new Set(data.files.map((file) => file.path));
@@ -235,7 +247,7 @@ export function DiffPanel() {
       if ((e as Error).name === 'AbortError') return;
       setError(e instanceof Error ? e.message : t('diff.failedLoad'));
     } finally {
-      setLoading(false);
+      if (!ac.signal.aborted) setLoading(false);
     }
   }, [repoSelector, repos.length, reposLoaded, t]);
 
@@ -363,7 +375,54 @@ export function DiffPanel() {
     [repoSelector, runGitAction],
   );
 
-  const lines = result?.diff.split('\n') ?? [];
+  const repository = repos.find((repo) => repoKey(repo) === repoSelector);
+  const label = repository ? repoLabel(repository) : repoSelector;
+  const lines = useMemo(
+    () =>
+      diffLines(result?.diff ?? '').map(({ line, anchor }) => ({
+        line,
+        anchor,
+        key: anchor
+          ? JSON.stringify([repoSelector, result?.branch, anchor, line])
+          : '',
+      })),
+    [result?.diff, result?.branch, repoSelector],
+  );
+  const byKey = new Map(comments.map((comment) => [comment.key, comment]));
+  const visible = new Set(lines.map((row) => row.key));
+  const other = comments.filter((c) => !visible.has(c.key));
+  const ready = comments.filter((c) => c.text.trim());
+  const location = (c: DiffComment) =>
+    `${c.repository} · ${c.path}:${c.number}${c.side === 'old' ? ' (' + t('diff.removedLine') + ')' : ''}`;
+  const editor = (comment: DiffComment) => (
+    <div key={comment.key} className="sticky left-0 flex gap-1 py-1 font-sans">
+      <textarea
+        autoFocus={!comment.text}
+        aria-label={t('diff.commentAt', { location: location(comment) })}
+        placeholder={t('diff.writeComment')}
+        className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+        value={comment.text}
+        rows={2}
+        onChange={(event) =>
+          onComments?.(
+            comments.map((c) =>
+              c.key === comment.key ? { ...c, text: event.target.value } : c,
+            ),
+          )
+        }
+      />
+      <button
+        type="button"
+        className="self-start rounded p-2 hover:bg-muted"
+        aria-label={t('diff.removeComment')}
+        onClick={() =>
+          onComments?.(comments.filter((c) => c.key !== comment.key))
+        }
+      >
+        <X className="size-4" aria-hidden />
+      </button>
+    </div>
+  );
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0d0d14] text-[13px] font-mono">
@@ -394,7 +453,12 @@ export function DiffPanel() {
           {repos.length > 1 && (
             <select
               value={repoSelector}
-              onChange={(event) => setSelectedRepo(event.currentTarget.value)}
+              onChange={(event) => {
+                abortRef.current?.abort();
+                setLoading(false);
+                setResult(null);
+                setSelectedRepo(event.currentTarget.value);
+              }}
               className="max-w-40 rounded border border-primary/15 bg-black/20 px-1.5 py-0.5 text-[10px] text-foreground outline-none"
               aria-label={t('diff.repository')}
               title={t('diff.repository')}
@@ -599,9 +663,75 @@ export function DiffPanel() {
       {/* ── Diff output ─────────────────────────────────────────────────── */}
       {result?.diff && (
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-3 py-2 leading-5 text-[12px] whitespace-pre">
-          {lines.map((line, idx) => (
-            <DiffLine key={idx} line={line} idx={idx} />
+          {lines.map(({ line, anchor, key }, idx) => {
+            if (!anchor || !onComments)
+              return <DiffLine key={idx} line={line} idx={idx} />;
+            const comment = byKey.get(key);
+            return (
+              <div key={key} className="group/line">
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    className="sticky left-0 z-[1] mr-1 grid h-6 w-10 shrink-0 place-items-center rounded bg-card text-[10px] text-muted-foreground hover:bg-primary hover:text-primary-foreground"
+                    aria-label={t('diff.commentAt', {
+                      location: location({
+                        ...anchor,
+                        repository: label,
+                        key,
+                        text: '',
+                      }),
+                    })}
+                    onClick={(event) => {
+                      if (!comment)
+                        onComments([
+                          ...comments,
+                          { ...anchor, key, repository: label, text: '' },
+                        ]);
+                      else
+                        event.currentTarget.parentElement?.nextElementSibling
+                          ?.querySelector('textarea')
+                          ?.focus();
+                    }}
+                  >
+                    <span className="hidden sm:inline group-hover/line:hidden">
+                      {anchor.number}
+                    </span>
+                    <MessageSquarePlus
+                      aria-hidden
+                      className="size-3.5 sm:hidden group-hover/line:block"
+                    />
+                  </button>
+                  <DiffLine line={line} idx={idx} />
+                </div>
+                {comment && editor(comment)}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {onReview && comments.length > 0 && (
+        <div className="max-h-[35%] shrink-0 space-y-1 overflow-y-auto border-t border-border p-2 font-sans text-xs">
+          {other.map((c) => (
+            <div key={c.key}>
+              <p className="break-all">{location(c)}</p>
+              {editor(c)}
+            </div>
           ))}
+          <button
+            type="button"
+            disabled={!ready.length}
+            className="rounded-md bg-primary px-3 py-2 font-medium text-primary-foreground disabled:opacity-50"
+            onClick={() =>
+              onReview(
+                [
+                  t('diff.reviewTitle'),
+                  ...ready.map((c) => `- ${location(c)} — ${c.text.trim()}`),
+                ].join('\n'),
+              )
+            }
+          >
+            {t('diff.addToChat', { count: ready.length })}
+          </button>
         </div>
       )}
     </div>

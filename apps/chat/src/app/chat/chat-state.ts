@@ -1,5 +1,5 @@
 import type { AttachmentMetadata, PendingPrompt, ProviderUsageSnapshot, StoredActivityEntry } from '@shared/types';
-import { isProviderAuthFailureMessage } from '@shared/provider-auth-errors';
+import { detectProviderFailure, isProviderAuthFailureMessage } from '@shared/provider-auth-errors';
 import { translate, type TranslationKey } from '../i18n';
 
 export type { StoredStoryEntry, StoredActivityEntry } from '@shared/types';
@@ -88,8 +88,17 @@ export function truncateError(
   return message.slice(0, maxLen).trim() + '...';
 }
 
+export function providerIssue(message: string | null) {
+  if (!message) return;
+  if (message === 'NEED_AUTH' || isProviderAuthFailureMessage(message)) return 'auth';
+  const kind = detectProviderFailure(message)?.kind;
+  if (kind === 'rate_limit' || kind === 'quota') return 'limit';
+  if (kind === 'auth' || kind === 'missing_credentials') return 'auth';
+  return;
+}
+
 export function isRetryableError(errorMessage: string | null): boolean {
-  if (isProviderAuthFailureMessage(errorMessage)) return false;
+  if (providerIssue(errorMessage)) return false;
   return !!errorMessage && !ERROR_MESSAGES_NO_RETRY.has(errorMessage);
 }
 
@@ -141,6 +150,8 @@ export interface ServerMessage {
   command?: string;
   activity?: StoredActivityEntry[];
   entry?: StoredActivityEntry;
+  activityId?: string;
+  progress?: StoredActivityEntry['progress'];
   count?: number;
   usage?: { inputTokens: number; outputTokens: number };
   providerUsage?: ProviderUsageSnapshot | null;

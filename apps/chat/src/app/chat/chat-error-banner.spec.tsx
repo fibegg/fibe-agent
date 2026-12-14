@@ -4,6 +4,91 @@ import { ChatErrorBanner } from './chat-error-banner';
 import { CHAT_STATES } from './chat-state';
 
 describe('ChatErrorBanner', () => {
+  it.each(['NEED_AUTH', 'Authentication failed for Codex: invalid key'])(
+    'offers sign-in instead of resending on %s',
+    (errorMessage) => {
+      const signIn = vi.fn();
+      const retry = vi.fn();
+      render(
+        <ChatErrorBanner
+          errorMessage={errorMessage}
+          state={CHAT_STATES.ERROR}
+          onSignIn={signIn}
+          onRetry={retry}
+          onDismiss={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(signIn).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      expect(screen.queryByText('Retry')).toBeNull();
+      expect(screen.queryByText(errorMessage)).toBeNull();
+    },
+  );
+
+  it('uses the exhausted window reset, supports manual refresh and leaves active work alone', () => {
+    const refresh = vi.fn();
+    const usage = {
+      schema_version: 1,
+      kind: 'subscription',
+      provider: 'claude-code',
+      subprovider: null,
+      auth_mode: 'oauth',
+      plan_label: null,
+      status: 'exhausted',
+      primary_window_id: 'daily',
+      windows: [
+        {
+          id: 'daily',
+          label: 'Day',
+          window_seconds: 86400,
+          used_percent: 100,
+          remaining_percent: 0,
+          resets_at: '2099-12-24T12:00:00Z',
+          status: 'rejected',
+        },
+      ],
+      overage_status: null,
+      using_overage: false,
+      balance: null,
+      session_usage: null,
+      quota_error: null,
+      source: 'passive_turn',
+      observed_at: '2026-12-01T10:00:00Z',
+      refreshable: true,
+    } satisfies import('@shared/types').ProviderUsageSnapshot;
+    const props = {
+      usage,
+      onRefresh: refresh,
+      errorMessage: null,
+      onRetry: vi.fn(),
+      onDismiss: vi.fn(),
+    };
+    const { rerender } = render(
+      <ChatErrorBanner {...props} state={CHAT_STATES.AWAITING_RESPONSE} />,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(<ChatErrorBanner {...props} state={CHAT_STATES.AUTHENTICATED} />);
+    expect(screen.getByText(/Resets.*2099/)).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Refresh provider usage' }),
+    );
+    expect(refresh).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText('Dismiss'));
+    expect(props.onDismiss).not.toHaveBeenCalled();
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(
+      <ChatErrorBanner
+        {...props}
+        state={CHAT_STATES.ERROR}
+        usage={null}
+        errorMessage="HTTP 429 rate limited"
+      />,
+    );
+    expect(screen.getByText(/Limit reached/)).toBeTruthy();
+    expect(screen.queryByText('Retry')).toBeNull();
+  });
+
   it('renders nothing when errorMessage is null', () => {
     const { container } = render(
       <ChatErrorBanner

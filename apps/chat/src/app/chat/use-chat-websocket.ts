@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { WS_ACTION, WS_EVENT } from '@shared/ws-constants';
-import { isProviderAuthFailureMessage } from '@shared/provider-auth-errors';
 import {
   apiRequest,
   clearToken,
@@ -12,6 +11,7 @@ import {
 } from '../api-url';
 import {
   CHAT_STATES,
+  providerIssue,
   RESPONSE_TIMEOUT_MS,
   RECONNECT_INTERVAL_MS,
   WS_CLOSE,
@@ -25,6 +25,12 @@ import { useStableRef } from '../hooks/use-stable-ref';
 import { useChatAuth, type AuthModalState } from './use-chat-auth';
 
 const AUTO_AUTH_SUCCESS_EVENT = 'fibe:auto-auth-success';
+
+function failureMessage(event: ServerMessage, fallback: string) {
+  if (event.code === 'NEED_AUTH' || event.error === 'NEED_AUTH') return 'NEED_AUTH';
+  if (event.statusCode === 429) return 'HTTP 429 rate limited';
+  return fallback;
+}
 
 export interface UseChatWebSocketResult {
   state: ChatState;
@@ -301,7 +307,7 @@ export function useChatWebSocket(
           return;
         }
         clearResponseTimer();
-        setErrorMessage(d.message ?? 'An unexpected error occurred');
+        setErrorMessage(failureMessage(d, d.message ?? 'An unexpected error occurred'));
         setState(CHAT_STATES.ERROR);
         onStreamAbortRef.current?.();
       },
@@ -309,7 +315,7 @@ export function useChatWebSocket(
         if (d.accepted === false) {
           clearResponseTimer();
           setErrorMessage(
-            d.reason ?? d.error ?? 'Agent control was not accepted',
+            failureMessage(d, d.reason ?? d.error ?? 'Agent control was not accepted'),
           );
           setState(CHAT_STATES.ERROR);
           onStreamAbortRef.current?.();
@@ -388,6 +394,12 @@ export function useChatWebSocket(
           path: d.path,
           summary: d.summary,
         }),
+      [WS_EVENT.TURN_PROGRESS]: (d) => {
+        if (!d.activityId || !d.progress || (d.conversationId && d.conversationId !== conversationId)) return;
+        const progress = d.progress;
+        setSessionActivity(prev => prev.map(entry =>
+          entry.id === d.activityId ? { ...entry, progress } : entry));
+      },
       activity_snapshot: (d) =>
         setSessionActivity(Array.isArray(d.activity) ? d.activity : []),
       activity_appended: (d) => {
@@ -438,10 +450,12 @@ export function useChatWebSocket(
       conversation_id: (_d) => {
         /* acknowledged */
       },
-      conversation_reset: (d) =>
+      conversation_reset: (d) => {
+        setSessionActivity([]);
         onConversationResetRef.current?.(
           typeof d.resetAt === 'string' ? d.resetAt : new Date().toISOString(),
-        ),
+        );
+      },
       conversation_deleted: (d) =>
         onConversationDeletedRef.current?.(
           typeof d.id === 'string' ? d.id : conversationId,
@@ -518,7 +532,7 @@ export function useChatWebSocket(
   ]);
 
   const dismissError = useCallback(() => {
-    const shouldRequireAuth = isProviderAuthFailureMessage(errorMessage);
+    const shouldRequireAuth = providerIssue(errorMessage) === 'auth';
     setErrorMessage(null);
     setState(
       shouldRequireAuth

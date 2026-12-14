@@ -965,6 +965,20 @@ describe('useChatWebSocket message handlers', () => {
     expect(onStreamEnd).not.toHaveBeenCalled();
   });
 
+  it('distinguishes limit errors from a rejected control that needs auth', async () => {
+    const { result } = renderHook(() => useChatWebSocket(), { wrapper });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const emit = (event: unknown) => act(() => messageHandler?.({ data: JSON.stringify(event) } as MessageEvent));
+    emit({ type: 'error', statusCode: 429, message: 'Unavailable' });
+    expect(result.current.errorMessage).toContain('429');
+    act(() => result.current.dismissError());
+    expect(result.current.state).toBe(CHAT_STATES.AUTHENTICATED);
+    emit({ type: 'control_result', accepted: false, error: 'NEED_AUTH', reason: 'Rejected' });
+    expect(result.current.errorMessage).toBe('NEED_AUTH');
+    act(() => result.current.dismissError());
+    expect(result.current.state).toBe(CHAT_STATES.UNAUTHENTICATED);
+  });
+
   it('dismisses provider authentication failures back to unauthenticated state', async () => {
     const { result } = renderHook(() => useChatWebSocket(), { wrapper });
     await act(async () => {

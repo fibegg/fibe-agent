@@ -83,11 +83,13 @@ import { getActivityPath } from '../activity-path';
 import { ChatSettingsModal } from '../chat/chat-settings-modal';
 import { ChatHeader } from '../chat/chat-header';
 import { ChatErrorBanner } from '../chat/chat-error-banner';
+import { TurnProgressRow } from '../chat/turn-progress-row';
 import { ChatInputArea } from '../chat/chat-input-area';
 import { DragDropOverlay } from '../chat/drag-drop-overlay';
 import { MODAL_OVERLAY_DARK, MOBILE_SHEET_PANEL } from '../ui-classes';
 import { useTerminalPanel } from '../terminal/use-terminal-panel';
 import { useDiffPanel } from '../diff/use-diff-panel';
+import type { DiffComment } from '../diff/diff-comments';
 import { RightDrawer } from '../right-drawer';
 import { makeClientId } from '../browser-compat';
 import { usePlaygroundServices } from '../playground-preview/use-playground-services';
@@ -255,6 +257,7 @@ export function ChatPage() {
   const [pageDirtyPaths, setPageDirtyPaths] = useState<Set<string>>(new Set());
   const { terminalOpen, toggleTerminal, closeTerminal } = useTerminalPanel();
   const { diffOpen, toggleDiff, closeDiff } = useDiffPanel();
+  const [reviews, setReviews] = useState<Record<string, DiffComment[]>>({});
   const [cliOpen, setCliOpen] = useState(false);
   const closeCli = useCallback(() => setCliOpen(false), []);
   const pgSelector = usePlaygroundSelector();
@@ -834,6 +837,10 @@ export function ChatPage() {
   );
 
   const agentIsStreaming = state === CHAT_STATES.AWAITING_RESPONSE;
+  const latestActivity = sessionActivity.at(-1);
+  const progressRow = latestActivity?.progress && (
+    <TurnProgressRow key={latestActivity.id} progress={latestActivity.progress} live={agentIsStreaming} />
+  );
   const visibleMessageCount = useMemo(
     () => visibleChatItemCount(messages, agentIsStreaming),
     [messages, agentIsStreaming],
@@ -1588,9 +1595,14 @@ export function ChatPage() {
             <ChatErrorBanner
               errorMessage={errorMessage}
               state={state}
+              usage={providerUsage}
+              onSignIn={startAuth}
+              onRefresh={refreshProviderUsage}
+              refreshing={refreshingProviderUsage}
               onRetry={handleRetryFromError}
               onDismiss={dismissError}
             />
+            {agentIsStreaming && progressRow}
           </>
         )}
         {!viewingFile &&
@@ -1635,6 +1647,7 @@ export function ChatPage() {
                   onRetry={handleSendContinue}
                   conversationId={activeConversationId}
                 />
+                {!agentIsStreaming && !searchQuery && progressRow}
                 <div ref={scroll.endRef} />
               </div>
             </div>
@@ -1832,7 +1845,21 @@ export function ChatPage() {
             </div>
           }
         >
-          {diffOpen && <LazyDiffPanel />}
+          {diffOpen && <LazyDiffPanel
+            key={activeConversationId}
+            comments={reviews[activeConversationId]}
+            onComments={activeConversationReadonly ? undefined : comments =>
+              setReviews(prev => ({ ...prev, [activeConversationId]: comments }))}
+            onReview={activeConversationReadonly ? undefined : message => {
+              setInputState(prev => {
+                const value = prev.value ? prev.value + '\n\n' + message : message;
+                return { value, cursor: value.length };
+              });
+              setReviews(prev => ({ ...prev, [activeConversationId]: [] }));
+              closeDiff();
+              focusInput({ persistent: true });
+            }}
+          />}
         </Suspense>
       </RightDrawer>
       <RightDrawer
