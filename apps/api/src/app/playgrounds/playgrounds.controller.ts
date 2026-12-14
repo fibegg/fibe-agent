@@ -1,3 +1,5 @@
+import type { CheckpointRequest } from '@shared/file-checkpoints';
+import { FileCheckpointsService } from './file-checkpoints.service';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   BadRequestException,
@@ -7,6 +9,7 @@ import {
   HttpCode,
   HttpStatus,
   NotFoundException,
+  Optional,
   Post,
   Put,
   Query,
@@ -26,6 +29,7 @@ export class PlaygroundsController {
   constructor(
     private readonly playgrounds: PlaygroundsService,
     private readonly playgroundBrowser: PlaygroundBrowserService,
+    @Optional() private readonly checkpoints?: FileCheckpointsService,
   ) {}
 
   @Get('playgrounds')
@@ -62,6 +66,17 @@ export class PlaygroundsController {
         error instanceof Error ? error.message : 'Invalid preview URL',
       );
     }
+  }
+
+  @Post('playgrounds/checkpoints')
+  @HttpCode(HttpStatus.OK)
+  checkpointsAction(@Body() request: CheckpointRequest) {
+    if (!this.checkpoints) throw new NotFoundException();
+    return this.checkpoints.handle(request);
+  }
+
+  private mutate<T>(run: () => Promise<T>) {
+    return this.checkpoints ? this.checkpoints.mutation(run) : run();
   }
 
   @Get('playgrounds/diff')
@@ -180,7 +195,7 @@ export class PlaygroundsController {
     if (typeof content !== 'string') {
       throw new NotFoundException('Invalid content');
     }
-    await this.playgrounds.saveFileContent(path, content);
+    await this.mutate(() => this.playgrounds.saveFileContent(path, content));
     return { ok: true };
   }
 
@@ -193,11 +208,7 @@ export class PlaygroundsController {
     ).file();
     if (!data) throw new NotFoundException('No file uploaded');
     const buffer = await data.toBuffer();
-    const savedPath = await this.playgrounds.uploadFile(
-      dir ?? '',
-      data.filename,
-      buffer,
-    );
+    const savedPath = await this.mutate(() => this.playgrounds.uploadFile(dir ?? '', data.filename, buffer));
     return { ok: true, path: savedPath };
   }
 
@@ -213,14 +224,14 @@ export class PlaygroundsController {
     if (!path || typeof path !== 'string') {
       throw new NotFoundException('Invalid path');
     }
-    const result = await this.playgroundBrowser.linkPlayground(path);
+    const result = await this.mutate(() => this.playgroundBrowser.linkPlayground(path));
     return { ok: true, ...result };
   }
 
   @Post('playgrounds/unlink')
   @HttpCode(HttpStatus.OK)
   async unlinkPlayground(@Body() body: { confirm?: boolean }) {
-    await this.playgroundBrowser.unlinkPlayground(body?.confirm === true);
+    await this.mutate(() => this.playgroundBrowser.unlinkPlayground(body?.confirm === true));
     return { ok: true };
   }
 
@@ -232,7 +243,7 @@ export class PlaygroundsController {
 
   private async gitOperation<T>(operation: () => Promise<T>): Promise<T> {
     try {
-      return await operation();
+      return await this.mutate(operation);
     } catch (error) {
       throw new BadRequestException(
         error instanceof Error ? error.message : 'Git operation failed',

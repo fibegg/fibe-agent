@@ -62,6 +62,7 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | GET | `/api/playgrounds/file/raw?path=...` | Bearer | Stream a playground file with inferred content type. |
 | PUT | `/api/playgrounds/file` | Bearer | Body `{ path, content }`. Creates or overwrites a file in the playground. |
 | POST | `/api/playgrounds/upload?dir=...` | Bearer | Multipart playground upload. Returns `{ ok: true, path }`. |
+| POST | `/api/playgrounds/checkpoints` | Bearer | List, save, preview or restore [file checkpoints](#file-checkpoints) for one conversation and linked Repository. |
 | POST | `/api/playgrounds/git-stage` | Bearer | Body `{ files, confirm, repo? }`. Stage git files in the selected repo; `repo` is required when multiple repos are linked. |
 | POST | `/api/playgrounds/git-commit` | Bearer | Body `{ message, confirm, repo? }`. Commit staged playground changes in the selected repo. |
 | POST | `/api/playgrounds/git-branch` | Bearer | Body `{ create, repo? }`. Create or inspect branch state in the selected repo. |
@@ -113,6 +114,39 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | POST | `/api/local-tool-call` | Bearer | Internal loopback endpoint for the bundled local MCP stdio server. |
 
 Send endpoints return `400` for empty text, `403` when provider authentication is required, `404` for an unknown conversation, and `409` when the busy policy rejects the request. A `202` response includes `{ accepted, messageId }` and may include `conversationId` and `resolvedPolicy`.
+
+## File checkpoints
+
+Git diff advertises `fileCheckpoints: true` on supporting Agents. In Chat,
+open **Git diff → Checkpoints** to save a point or select one, review the
+file operations and choose which files to restore. **Before restore** recovers
+the previous contents. Chat history, provider sessions, commits, the Git
+index and approval defaults stay unchanged.
+
+POST to `/api/playgrounds/checkpoints` with `conversationId`, `repo` and `action`.
+Only linked Repositories and writable conversations are eligible.
+
+- `list` returns the newest checkpoints first. `save` creates a manual
+  checkpoint and returns the updated list.
+- `preview` takes a checkpoint `id` and returns a `revision` and file paths
+  marked `replace`, `recreate`, `delete` or `blocked`. Automatic points cover
+  changes observed during one turn, including shell and external edits.
+  Later edits to those files block restoration. Manual points compare the
+  saved worktree against the current files.
+- `restore` takes `id`, `revision`, `files` (1–100 distinct paths from that
+  preview) and `confirm: true`. It returns the updated list. Save and restore
+  require an idle Agent. A stale preview, changed branch, commit or index,
+  or unavailable checkpoint returns 409. Refresh before retrying. Writes are
+  atomic per file with best-effort rollback across files.
+
+Points live in Agent memory, capped at 20 entries and 32 MiB of serialized
+data across conversations. Reset and deletion clear that conversation's
+points. Restart clears all points. Capture covers regular UTF-8 files up
+to 1 MiB, excluding ignored untracked files, links, binary data and common
+credential paths. Scans are bounded to 12,000 entries, 96 MiB of eligible
+data and 6 MiB outside existing Git blobs. Automatic capture is best effort
+for the first four linked Repositories. Overlapping turns, editor saves,
+Git changes, timeouts and oversized scans can skip a checkpoint.
 
 ## Structured answers (opt-in)
 

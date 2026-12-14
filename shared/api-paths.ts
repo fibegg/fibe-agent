@@ -14,6 +14,7 @@ export const API_PATHS = {
   PLAYGROUNDS_URLS: '/api/playgrounds/urls',
   PLAYGROUNDS_REPOS: '/api/playgrounds/repos',
   PLAYGROUNDS_PREVIEW_DIAGNOSTICS: '/api/playgrounds/preview-diagnostics',
+  PLAYGROUNDS_CHECKPOINTS: '/api/playgrounds/checkpoints',
   PLAYGROUNDS_DIFF: '/api/playgrounds/diff',
   AGENT_FILES: '/api/agent-files',
   AGENT_FILES_FILE: '/api/agent-files/file',

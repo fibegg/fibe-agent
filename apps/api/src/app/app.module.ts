@@ -27,6 +27,7 @@ import { StrategyRegistryService } from './strategies/strategy-registry.service'
 import { UploadsController } from './uploads/uploads.controller';
 import { UploadsService } from './uploads/uploads.service';
 import { PlaygroundsController } from './playgrounds/playgrounds.controller';
+import { FileCheckpointsService } from './playgrounds/file-checkpoints.service';
 import { PlaygroundsService } from './playgrounds/playgrounds.service';
 import { InitStatusController } from './init-status/init-status.controller';
 import { AgentController } from './agent/agent.controller';
@@ -94,6 +95,7 @@ import { ConversationsController } from './conversation/conversations.controller
     ChatPromptContextService,
     UploadsService,
     PlaygroundsService,
+    FileCheckpointsService,
     PlaygroundWatcherService,
     PlaygroundBrowserService,
     AgentFilesService,

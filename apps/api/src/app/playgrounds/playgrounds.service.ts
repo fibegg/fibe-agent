@@ -98,6 +98,7 @@ export interface PlaygroundDiffResult {
   isGitRepo: boolean;
   /** Absolute repository root when known. */
   repoRoot?: string;
+  fileCheckpoints?: boolean;
   /** Active branch name, or detached HEAD hash. */
   branch?: string;
   upstream?: string | null;
@@ -234,7 +235,7 @@ export class PlaygroundsService {
     return { ...counts, hasGitRepo: repos.length > 0 };
   }
 
-  async getRepos(): Promise<LocalPlaygroundRepo[]> {
+  async getRepos(timeout?: number): Promise<LocalPlaygroundRepo[]> {
     try {
       const stdout = await runLocalPlaygroundsCli(this.config, [
         'info',
@@ -242,7 +243,7 @@ export class PlaygroundsService {
         'repos',
         '--link-dir',
         this.config.getPlaygroundsDir(),
-      ]);
+      ], timeout);
       return parseLocalPlaygroundRepos(stdout).filter((repo) => repo.repo_root);
     } catch (err: unknown) {
       if (isLocalPlaygroundsUnavailableError(err)) return [];
@@ -308,6 +309,7 @@ export class PlaygroundsService {
       hasDiff: files.length > 0 || diff.length > 0,
       isGitRepo: true,
       repoRoot: repoDir,
+      fileCheckpoints: true,
       branch: branchResult.stdout.trim() || 'HEAD',
       upstream: upstreamResult.stdout.trim() || null,
       counts,
@@ -586,7 +588,7 @@ export class PlaygroundsService {
     );
   }
 
-  private async requireRepoDir(selector?: string): Promise<string> {
+  async requireRepoDir(selector?: string): Promise<string> {
     const resolved = await this.resolveRepo(selector);
     if (!resolved)
       throw new Error('No git repository found in current playground state');

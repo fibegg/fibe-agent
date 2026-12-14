@@ -10,6 +10,7 @@ const LOCAL_PLAYGROUNDS_DIR_MISSING = 'LOCAL_PLAYGROUNDS_DIR_MISSING';
 export async function runLocalPlaygroundsCli(
   config: ConfigService,
   args: string[],
+  timeout?: number,
 ): Promise<string> {
   const targetBase = resolve(config.getHostRoot(), 'playgrounds');
   const rootDomain = config.getHostRootDomain?.();
@@ -20,6 +21,7 @@ export async function runLocalPlaygroundsCli(
   };
   const { stdout } = await execFileAsync('fibe', [...BASE_ARGS, ...args], {
     env,
+    timeout,
   });
   return String(stdout);
 }

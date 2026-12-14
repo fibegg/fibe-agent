@@ -1,3 +1,4 @@
+import { FileCheckpointsService } from '../playgrounds/file-checkpoints.service';
 import { ProviderUsageService } from '../provider-usage/provider-usage.service';
 import type { ResponseFormat } from '@shared/response-format';
 import {
@@ -121,6 +122,7 @@ export class OrchestratorService implements OnModuleInit {
   private readonly acceptedRequestIds = new Set<StoredApiRequest>();
   private readonly steeredRequests = new WeakMap<SessionContext, Set<RequestDelivery>>();
   private readonly queueOperations = new WeakSet<QueuedAgentTurn>();
+  private readonly checkpointStarts = new WeakMap<SessionContext, AbortController>();
   private readonly activeRuns = new WeakMap<SessionContext, { state?: 'completed' | 'failed' }>();
   private readonly nextQueuePositions = new WeakMap<MessageStoreService, number>();
   private readonly queuedReplies = new WeakMap<QueuedAgentTurn, QueuedReply>();
@@ -141,6 +143,7 @@ export class OrchestratorService implements OnModuleInit {
     private readonly localMcp: LocalMcpService,
     private readonly conversationManager: ConversationManagerService,
     @Optional() private readonly providerUsage?: ProviderUsageService,
+    @Optional() private readonly checkpoints?: FileCheckpointsService,
   ) {}
 
   get providerUsageSnapshot() {
@@ -421,7 +424,7 @@ export class OrchestratorService implements OnModuleInit {
     },
   ): Promise<void> {
     if (ctx.destroyed || this.conversationManager.isRetiring(ctx.conversationId)) return;
-    if (this.sessionRegistry.sessionActions?.has(ctx.conversationId) &&
+    if ((this.checkpoints?.restoring || this.sessionRegistry.sessionActions?.has(ctx.conversationId)) &&
         [WS_ACTION.SEND_CHAT_MESSAGE, WS_ACTION.QUEUE_MESSAGE, WS_ACTION.STEER_MESSAGE, WS_ACTION.RESET_CONVERSATION].some(action => action === msg.action)) {
       ctx.send(WS_EVENT.ERROR, { message: ERROR_CODE.AGENT_BUSY });
       return;
@@ -817,6 +820,7 @@ export class OrchestratorService implements OnModuleInit {
     admission?: ApiAdmission,
     responseFormat?: ResponseFormat,
   ): ReturnType<OrchestratorService['sendMessageFromApi']> | null {
+    if (this.checkpoints?.restoring) return Promise.resolve({ accepted: false, error: ERROR_CODE.AGENT_BUSY });
     const activeProcessing = this.processingSessions();
     let processing: SessionContext | undefined;
     if (requestedConversationId) {
@@ -862,7 +866,9 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   private interruptSession(ctx: SessionContext): void {
-    ctx.strategy.interruptAgent?.();
+    const pending = this.checkpointStarts.get(ctx);
+    if (pending) pending.abort();
+    else ctx.strategy.interruptAgent?.();
   }
 
   interruptFromApi(conversationId?: string): AgentControlResult {
@@ -1613,7 +1619,6 @@ export class OrchestratorService implements OnModuleInit {
           { text: chunk },
         );
       };
-      if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
       const prompts = new AbortController();
       callbacks.askQuestions = async (questions, signal) => {
         if (!isCurrent() || !questions.length) return null;
@@ -1621,7 +1626,20 @@ export class OrchestratorService implements OnModuleInit {
           signal ? AbortSignal.any([signal, prompts.signal]) : prompts.signal);
         return reply.answers ?? null;
       };
+      // Checkpoint failures must never fail or retry a provider turn.
+      let finishCheckpoint: (() => Promise<void>) | undefined;
+      if (this.checkpoints) {
+        this.checkpointStarts.set(ctx, prompts);
+        try {
+          finishCheckpoint = await this.checkpoints.beforeTurn(ctx.conversationId).catch(() => undefined);
+        } finally {
+          this.checkpointStarts.delete(ctx);
+        }
+        if (prompts.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
+      }
       try {
+        if (!isCurrent()) return;
+        if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
         await ctx.strategy.executePromptStreaming(
           fullPrompt,
           model,
@@ -1636,6 +1654,7 @@ export class OrchestratorService implements OnModuleInit {
         );
       } finally {
         prompts.abort();
+        if (isCurrent()) await finishCheckpoint?.().catch(() => undefined);
       }
       const afterProvider = retirement();
       if (afterProvider) await afterProvider;
@@ -2183,6 +2202,7 @@ export class OrchestratorService implements OnModuleInit {
     this.sessionRegistry.stopConversationRuntime(ctx.conversationId);
     const resetAt = new Date().toISOString();
     const { messageStore: rMsg, activityStore: rAct } = this.stores(ctx);
+    this.checkpoints?.clear(ctx.conversationId);
     rMsg.reset();
     rAct.clear();
     await this.flushStores(ctx);

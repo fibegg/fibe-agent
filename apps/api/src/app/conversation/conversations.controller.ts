@@ -9,6 +9,7 @@ import {
   HttpCode,
   HttpStatus,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -16,6 +17,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { FileCheckpointsService } from '../playgrounds/file-checkpoints.service';
 import { forkUploads } from './fork-uploads';
 import type { FastifyReply } from 'fastify';
 import {
@@ -48,6 +50,7 @@ export class ConversationsController {
     private readonly sessionRegistry: SessionRegistryService,
     private readonly orchestrator: OrchestratorService,
     private readonly providerTrafficStore: ProviderTrafficStoreService,
+    @Optional() private readonly checkpoints?: FileCheckpointsService,
   ) {}
 
   @Get()
@@ -118,6 +121,7 @@ export class ConversationsController {
     return {
       ok: await this.convManager.delete(id, () => {
         this.sessionRegistry.broadcast(WS_EVENT.CONVERSATION_DELETED, { id });
+        this.checkpoints?.clear(id);
         this.sessionRegistry.destroyConversation(id);
       }),
     };

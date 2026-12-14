@@ -1798,6 +1798,32 @@ describe('OrchestratorService', () => {
     expect(ctx.isProcessing).toBe(false);
   });
 
+  test('interrupt during checkpoint capture prevents a late provider start', async () => {
+    const { orch, ctx, strategyCalls } = await createOrchestrator();
+    ctx.isAuthenticated = orch.isAuthenticated = true;
+    let interrupted = false;
+    Object.assign(orch, {
+      checkpoints: {
+        beforeTurn: async () => {
+          interrupted = orch.interruptFromApi(ctx.conversationId).interrupted === true;
+        },
+      },
+    });
+    await orch.handleClientMessage(ctx, { action: WS_ACTION.SEND_CHAT_MESSAGE, text: 'stop' });
+    expect(interrupted).toBe(true);
+    expect(strategyCalls).toHaveLength(0);
+    expect(ctx.isProcessing).toBe(false);
+  });
+
+  test('a checkpoint failure leaves the normal response intact', async () => {
+    const { orch, ctx, strategyCalls } = await createOrchestrator();
+    ctx.isAuthenticated = orch.isAuthenticated = true;
+    Object.assign(orch, { checkpoints: { beforeTurn: async () => { throw new Error('timeout'); } } });
+    await orch.handleClientMessage(ctx, { action: WS_ACTION.SEND_CHAT_MESSAGE, text: 'hello' });
+    expect(strategyCalls).toHaveLength(1);
+    expect(ctx.isProcessing).toBe(false);
+  });
+
   test('interrupted run without accumulated output does not store no-output assistant', async () => {
     const { orch, ctx } = await createOrchestrator();
     ctx.isAuthenticated = true;
