@@ -18,6 +18,7 @@ import {
 import { API_PATHS } from '@shared/api-paths';
 import { apiRequest } from '../api-url';
 import { useT, type TranslationKey } from '../i18n';
+import { FileCheckpoints } from './file-checkpoints';
 import { diffLines, type DiffComment } from './diff-comments';
 
 interface ChangedFile {
@@ -27,6 +28,7 @@ interface ChangedFile {
 }
 
 interface DiffResult {
+  fileCheckpoints?: boolean;
   files: ChangedFile[];
   diff: string;
   hasDiff: boolean;
@@ -157,10 +159,12 @@ async function responseErrorMessage(res: Response): Promise<string> {
 const POLL_MS = 5000;
 
 export function DiffPanel({
+  conversationId,
   comments = [],
   onComments,
   onReview,
 }: {
+  conversationId?: string;
   comments?: DiffComment[];
   onComments?: (items: DiffComment[]) => void;
   onReview?: (message: string) => void;
@@ -546,6 +550,15 @@ export function DiffPanel({
           </button>
         </div>
       </div>
+
+      {conversationId && repoSelector && result?.fileCheckpoints && (
+        <FileCheckpoints
+          key={JSON.stringify([conversationId, repoSelector])}
+          conversationId={conversationId}
+          repo={repoSelector}
+          onRestore={() => void fetchDiff()}
+        />
+      )}
 
       {/* ── Operation result toast ─────────────────────────────────────── */}
       {operationResult && (

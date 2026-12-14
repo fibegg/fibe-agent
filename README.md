@@ -36,6 +36,7 @@ It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs G
 | **Streaming chat** | WebSocket at `/ws` with per-chunk streaming, reasoning/thinking steps, tool-call and file-created events, token usage, and agent interrupt. |
 | **Code editor** | CodeMirror 6 with highlighting for 15+ languages, unsaved-change indicators, shortcuts, and REST-backed saves. |
 | **Interactive terminal** | xterm.js terminal backed by `node-pty` over `/ws-terminal`, spawning shells in the playground directory. |
+| **[File checkpoints](docs/API.md#file-checkpoints)** | Preview and restore selected files from recent turns or manual checkpoints in Git diff. Undo a restore without changing the conversation. |
 | **Activity sidebar** | Agent reasoning, tool calls, file operations, and status in chronological order. |
 | **File explorer** | Real-time playground file tree; open, edit, view, and save files without leaving the chat. |
 | **Voice input** | Records with `MediaRecorder` and sends the audio as an attachment. |

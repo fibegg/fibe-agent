@@ -1918,6 +1918,7 @@ export function ChatPage() {
         >
           {diffOpen && <LazyDiffPanel
             key={activeConversationId}
+            conversationId={activeConversationReadonly ? undefined : activeConversationId}
             comments={reviews[activeConversationId]}
             onComments={activeConversationReadonly ? undefined : comments =>
               setReviews(prev => ({ ...prev, [activeConversationId]: comments }))}
