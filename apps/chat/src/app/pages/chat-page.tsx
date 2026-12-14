@@ -319,6 +319,7 @@ export function ChatPage() {
         questionId: string;
         question: string;
         placeholder?: string;
+        suggestions?: string[];
       }
     | {
         kind: 'confirm';
@@ -346,7 +347,7 @@ export function ChatPage() {
       setLocalToolItems(prev => [
         ...prev.filter(i => i.kind === 'image'),
         ...(data.pendingPrompts ?? []).map(prompt => prompt.kind === 'question'
-          ? { kind: 'ask' as const, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder }
+          ? { kind: 'ask' as const, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder, suggestions: prompt.suggestions }
           : { kind: 'confirm' as const, questionId: prompt.promptId, message: prompt.message, confirmLabel: prompt.confirmLabel, cancelLabel: prompt.cancelLabel }),
       ]);
     } else if (data.type === 'ask_user_prompt' && data.questionId && data.question) {
@@ -354,7 +355,7 @@ export function ChatPage() {
       const question = data.question;
       setLocalToolItems((prev) => [
         ...prev.filter(i => !('questionId' in i) || i.questionId !== questionId),
-        { kind: 'ask', questionId, question, placeholder: data.placeholder },
+        { kind: 'ask', questionId, question, placeholder: data.placeholder, suggestions: data.suggestions },
       ]);
     } else if (
       data.type === 'confirm_action_prompt' &&
@@ -1649,6 +1650,7 @@ export function ChatPage() {
                       questionId={item.questionId}
                       question={item.question}
                       placeholder={item.placeholder}
+                      suggestions={item.suggestions}
                       onAnswer={handleAnswerQuestion}
                     />
                   );

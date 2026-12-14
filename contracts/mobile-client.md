@@ -244,12 +244,18 @@ An unchanged `stream_end` event followed by an unchanged live snapshot of retain
 [{"id":"a8888888-8888-4888-8888-888888888888","role":"assistant","body":"Here is the result.","created_at":"2026-12-11T12:00:00.000Z","model":"openai-codex"}]
 ```
 
-## Recoverable prompts
+## Queue controls
 
 Live and streamed queue entries can include `canSteer: true` for eligible
 immediate steering attempts. A successful explicit removal can include
 `removedMessageId` on `queue_updated`. Both fields are optional. Clients
 should keep history rows when a queued entry simply begins execution.
+
+## Recoverable prompts
+
+Question cards can include an optional `suggestions` array of strings on
+both the socket and the live snapshot. These are editable reply suggestions.
+Free text is always valid, so clients can ignore this field.
 
 Clients may remove a card on `prompt_closed` by `promptId` after an answer on
 any client or expiry. It uses the original scope. The optional

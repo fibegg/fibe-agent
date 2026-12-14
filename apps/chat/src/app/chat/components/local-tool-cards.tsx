@@ -6,6 +6,7 @@ export interface QuestionCardProps {
   questionId: string;
   question: string;
   placeholder?: string;
+  suggestions?: string[];
   onAnswer: (questionId: string, answer: string) => void;
 }
 
@@ -13,6 +14,7 @@ export function QuestionCard({
   questionId,
   question,
   placeholder,
+  suggestions,
   onAnswer,
 }: QuestionCardProps) {
   const t = useT();
@@ -64,6 +66,24 @@ export function QuestionCard({
             </p>
           ) : (
             <div className="flex flex-col gap-2">
+              {!!suggestions?.length && (
+                <div className="flex flex-wrap gap-1.5">
+                  {suggestions.map(reply => (
+                    <button
+                      type="button"
+                      key={reply}
+                      aria-pressed={answer === reply}
+                      className="max-w-full rounded-lg border border-border bg-background px-3 py-1.5 text-left text-sm text-foreground [overflow-wrap:anywhere] hover:bg-muted aria-pressed:border-primary aria-pressed:text-primary"
+                      onClick={() => {
+                        setAnswer(reply);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      {reply}
+                    </button>
+                  ))}
+                </div>
+              )}
               <textarea
                 ref={inputRef}
                 id={`question-input-${questionId}`}

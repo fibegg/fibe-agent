@@ -191,6 +191,19 @@ describe('LocalMcpService', () => {
     expect(res.error).toMatch(/Unknown local tool/);
   });
 
+  test('optional suggested replies survive reconnect and still accept arbitrary text', async () => {
+    const { svc, events } = makeService();
+    const waiting = svc.handleToolCall({
+      requestId: 'choices', tool: LOCAL_TOOL.ASK_USER, conversationId: 'thread-a',
+      args: { question: 'Which database?', suggestions: [' SQLite ', '', 'SQLite', 7, 'Postgres', 'a'.repeat(81), 'extra'] },
+    });
+    const [prompt] = svc.pendingPrompts('thread-a');
+    expect(prompt).toMatchObject({ kind: 'question', question: 'Which database?', suggestions: ['SQLite', 'Postgres'] });
+    expect(events[0].data).toEqual(prompt);
+    svc.resolveQuestion(prompt.promptId, { answer: 'Use an in-memory store' }, 'thread-a');
+    expect((await waiting).result).toEqual({ answer: 'Use an in-memory store' });
+  });
+
   test('ask_user emits prompt and resolves when resolveQuestion is called', async () => {
     const { svc, events } = makeService(5000);
     const promise = svc.handleToolCall({
@@ -201,6 +214,7 @@ describe('LocalMcpService', () => {
     await new Promise((r) => setTimeout(r, 10));
     const ev = events.find((e) => e.type === WS_EVENT.ASK_USER_PROMPT);
     expect(ev?.data['question']).toBe('What is your name?');
+    expect(ev?.data).not.toHaveProperty('suggestions');
     expect(ev?.data['placeholder']).toBe('e.g. Alice');
     if (!ev) throw new Error('Missing event');
     const questionId = ev.data['questionId'] as string;

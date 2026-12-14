@@ -32,7 +32,7 @@ export type PendingPrompt = {
   promptId: string;
   questionId: string;
   conversationId?: string;
-} & ({ kind: 'question'; question: string; placeholder: string } | {
+} & ({ kind: 'question'; question: string; placeholder: string; suggestions?: string[] } | {
   kind: 'confirmation'; message: string; confirmLabel: string; cancelLabel: string;
 });
 

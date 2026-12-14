@@ -147,6 +147,7 @@ export interface ServerMessage {
   questionId?: string;
   promptId?: string;
   pendingPrompts?: PendingPrompt[];
+  suggestions?: string[];
   statusCode?: number;
   question?: string;
   placeholder?: string;

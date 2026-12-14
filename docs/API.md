@@ -237,6 +237,10 @@ Every provider that supports MCP receives a built-in stdio server, `fibe-local` 
 
 Blocking calls time out after `ASK_USER_TIMEOUT_MS` (default 300000).
 
+`ask_user` accepts optional `suggestions` (up to six short strings of up
+to 80 characters). Selecting a suggestion fills the editable answer.
+Submission still returns `{ answer: string }` and accepts free text.
+
 When a prompt is answered or expires, `prompt_closed` carries its `promptId` to
 the same subscribers as the original card. Replies stay private. A scoped
 prompt adds `waitingForInput: true` to its row in `GET /api/conversations`.

@@ -519,6 +519,21 @@ describe('ChatPage', () => {
     );
   });
 
+  it('lets the user edit a suggested reply before sending a plain text answer', () => {
+    render(<MemoryRouter><ChatPage /></MemoryRouter>);
+    const callback = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];
+    const send = vi.mocked(useChatWebSocket).mock.results.at(-1)?.value.send;
+    act(() => callback?.({ type: 'pending_prompts_snapshot', pendingPrompts: [{
+      promptId: 'p', questionId: 'p', kind: 'question', question: 'Which database?', placeholder: '', suggestions: ['SQLite', 'Postgres'],
+    }] }));
+    fireEvent.click(screen.getByRole('button', { name: 'SQLite' }));
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'answer_user_question' }));
+    const input = screen.getByDisplayValue('SQLite');
+    fireEvent.change(input, { target: { value: 'SQLite for local runs' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith({ action: 'answer_user_question', questionId: 'p', promptId: 'p', answer: 'SQLite for local runs' });
+  });
+
   it('retires only the prompt answered on another client', () => {
     render(<MemoryRouter><ChatPage /></MemoryRouter>);
     const callback = vi.mocked(useChatWebSocket).mock.calls.at(-1)?.[6];

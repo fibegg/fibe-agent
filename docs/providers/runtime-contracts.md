@@ -112,6 +112,15 @@ Text deltas, tool blocks, reasoning and usage are forwarded separately. A stream
 that ends before its terminal result fails even if it produced visible text.
 Interruption cancels the active query, and steering queues the next turn.
 
+An isolated probe with Agent SDK 0.3.286 and CLI 2.1.286 used a loopback
+Messages API fixture to stream an `AskUserQuestion` tool call. With
+`bypassPermissions` and `allowDangerouslySkipPermissions`, the SDK warned
+that `canUseTool` was shadowed, but the callback ran for this question.
+Returning the question-to-answer map in `updatedInput.answers` produced a
+tool result containing the selected answer in the next model request.
+This only verifies that specific tool on those pins. The runtime has no
+native question callback enabled.
+
 - [Anthropic model configuration](https://code.claude.com/docs/en/model-config)
 - [Agent SDK TypeScript reference](https://platform.claude.com/docs/en/agent-sdk/typescript)
 - [Agent SDK release history](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md)

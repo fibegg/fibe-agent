@@ -60,6 +60,12 @@ const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Optional hint text inside the input field.',
         },
+        suggestions: {
+          type: 'array',
+          description: 'Optional short suggested replies. The question must also make sense without them. The user can type any answer.',
+          maxItems: 6,
+          items: { type: 'string', minLength: 1, maxLength: 80 },
+        },
       },
       required: ['question'],
     },

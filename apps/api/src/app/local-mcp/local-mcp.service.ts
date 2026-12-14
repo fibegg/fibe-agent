@@ -149,6 +149,7 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
           str('question') ?? '',
           str('placeholder'),
           conversationId,
+          args['suggestions'],
         );
 
       case LOCAL_TOOL.CONFIRM_ACTION:
@@ -208,12 +209,23 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
     question: string,
     placeholder?: string,
     conversationId?: string,
+    suggestions?: unknown,
   ): Promise<{ answer: string }> {
     if (!question.trim()) {
       return Promise.reject(new Error('ask_user: question must not be empty'));
     }
     const questionId = randomUUID();
-    const prompt: PendingPrompt = { promptId: questionId, questionId, kind: 'question', question, placeholder: placeholder ?? '', ...(conversationId ? { conversationId } : {}) };
+    const replies = new Set<string>();
+    if (Array.isArray(suggestions)) {
+      for (const value of suggestions.slice(0, 6)) {
+        if (typeof value === 'string' && value.trim() && value.length <= 80) replies.add(value.trim());
+      }
+    }
+    const prompt: PendingPrompt = {
+      promptId: questionId, questionId, kind: 'question', question, placeholder: placeholder ?? '',
+      ...(conversationId ? { conversationId } : {}),
+      ...(replies.size ? { suggestions: [...replies] } : {}),
+    };
     const reply = this.waitForReply<{ answer: string }>(prompt);
     this.outbound$.next({ type: WS_EVENT.ASK_USER_PROMPT, data: { ...prompt } });
     return reply;
