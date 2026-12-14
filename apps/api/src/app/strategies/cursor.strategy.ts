@@ -91,6 +91,7 @@ interface CursorStreamEvent {
     content?: CursorStreamContentPart[];
   };
   tool_call?: CursorToolCall;
+  call_id?: string;
   result?: string;
   error?: string;
   model?: string;
@@ -114,6 +115,7 @@ export interface CursorExecJsonState {
 }
 
 export interface CursorExecJsonHandlers {
+  onToolProgress?: StreamingCallbacks['onToolProgress'];
   onChunk: (chunk: string) => void;
   onReasoningStart?: () => void;
   onReasoningChunk?: (text: string) => void;
@@ -210,6 +212,14 @@ export function handleCursorExecJsonLine(
       return;
     }
 
+    if (type === 'tool_call' && event.call_id && (event.subtype === 'started' || event.subtype === 'completed')) {
+      const args = getToolArgs(event.tool_call);
+      handlers.onToolProgress?.({
+        id: event.call_id, name: getToolName(event.tool_call),
+        status: event.is_error || event.error ? 'failed' : event.subtype === 'completed' ? 'completed' : 'running',
+        path: args?.path ?? args?.filePath, command: args?.command,
+      });
+    }
     if (type === 'tool_call' && event.subtype === 'started') {
       startReasoning();
       const toolName = getToolName(event.tool_call) ?? 'tool';
@@ -658,6 +668,7 @@ export class CursorStrategy extends AbstractCLIStrategy {
           onReasoningChunk: callbacks?.onReasoningChunk,
           onReasoningEnd: callbacks?.onReasoningEnd,
           onTool: callbacks?.onTool,
+          onToolProgress: callbacks?.onToolProgress,
           onUsage: callbacks?.onUsage,
           onProviderTokens: (tokens) => { providerTokens = tokens; },
           onSessionId: (sessionId) => {

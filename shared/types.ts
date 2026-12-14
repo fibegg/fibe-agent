@@ -13,10 +13,35 @@ export interface TokenUsage {
   outputTokens: number;
 }
 
+export interface PlanStep {
+  text: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
+}
+
+export interface ToolActivity {
+  id: string;
+  name: string;
+  status: 'running' | 'completed' | 'failed';
+  query?: string;
+  diff?: string;
+  command?: string;
+  path?: string;
+  output?: string;
+  exitCode?: number;
+  durationMs?: number;
+  parentId?: string;
+}
+
+export interface TurnProgress {
+  plan: PlanStep[];
+  tools: ToolActivity[];
+}
+
 export interface StoredActivityEntry {
   id: string;
   created_at: string;
   story: StoredStoryEntry[];
+  progress?: TurnProgress;
   usage?: TokenUsage;
 }
 

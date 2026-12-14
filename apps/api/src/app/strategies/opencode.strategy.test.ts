@@ -248,6 +248,16 @@ if (args[0] === 'serve') {
       if (body?.format) sendEvent(clients, { type: 'message.updated', properties: { info: { id: assistantMessageID, sessionID: targetSessionId, role: 'assistant', structured: { answer: 'ok' } } } });
       sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: reasoningPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'reasoning', text: 'thinking' } } });
       const snapshotFirst = process.env.OPENCODE_FAKE_EVENT_ORDER === 'snapshot-first';
+      if (prompt.includes('progress-probe')) {
+        sendEvent(clients, { type: 'todo.updated', properties: { sessionID: 'other', todos: [] } });
+        sendEvent(clients, { type: 'todo.updated', properties: { sessionID: targetSessionId, todos: [{ content: 'Build', status: 'completed' }] } });
+        for (const status of ['running', 'completed']) {
+          sendEvent(clients, { type: 'message.part.updated', properties: { part: {
+            id: 'tool-part', sessionID: targetSessionId, messageID: assistantMessageID, type: 'tool',
+            tool: 'bash', callID: 'command-id', state: { status, input: { command: 'pwd' }, output: 'ok' },
+          } } });
+        }
+      }
       if (snapshotFirst) {
         sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: textPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'text', text } } });
       }
@@ -986,14 +996,20 @@ describe('OpencodeStrategy', () => {
 
     const chunks: string[] = [];
     const reasoning: string[] = [];
+    const tools: unknown[] = [];
+    const plans: unknown[] = [];
     await strategy.executePromptStreaming(
-      'hello',
+      'hello progress-probe',
       'openai/gpt-5.4',
       (chunk) => chunks.push(chunk),
-      { onReasoningChunk: (chunk) => reasoning.push(chunk) },
+      { onReasoningChunk: (chunk) => reasoning.push(chunk),
+        onPlan: p => plans.push(p), onToolProgress: t => tools.push(t) },
     );
 
     const joinedChunks = chunks.join('');
+    expect(plans).toEqual([[{ content: 'Build', status: 'completed' }]]);
+    expect(tools[0]).toMatchObject({ id: 'command-id', command: 'pwd', status: 'running' });
+    expect(tools[1]).toMatchObject({ id: 'command-id', output: 'ok', status: 'completed' });
     expect(joinedChunks).toContain('fake app-server response');
     expect(joinedChunks).not.toBe(
       'fake app-server responsefake app-server response',

@@ -214,6 +214,7 @@ interface CodexJsonEvent {
     text?: string;
     command?: string;
     aggregated_output?: string;
+    items?: Array<{ text: string; completed: boolean }>;
     exit_code?: number | null;
     status?: string;
     changes?: Array<{ path?: string; kind?: string }>;
@@ -230,6 +231,8 @@ export interface CodexExecJsonState {
 }
 
 export interface CodexExecJsonHandlers {
+  onToolProgress?: StreamingCallbacks['onToolProgress'];
+  onPlan?: StreamingCallbacks['onPlan'];
   onChunk: (chunk: string) => void;
   onReasoningStart?: () => void;
   onReasoningChunk?: (text: string) => void;
@@ -285,7 +288,10 @@ interface CodexThreadItem {
   text?: string;
   command?: string;
   aggregatedOutput?: string | null;
-  changes?: Array<{ path?: string; kind?: string; type?: string }>;
+  durationMs?: number | null;
+  exitCode?: number | null;
+  changes?: Array<{ path?: string; kind?: string; type?: string; diff?: string }>;
+  query?: string;
   server?: string;
   tool?: string;
   namespace?: string | null;
@@ -336,6 +342,11 @@ export function handleCodexExecJsonLine(
       const item = event.item;
 
       switch (item.type) {
+        case 'todo_list':
+          if (Array.isArray(item.items)) handlers.onPlan?.(item.items.map(step => ({
+            text: step.text, status: step.completed ? 'completed' : 'pending',
+          })));
+          break;
         case 'agent_message':
         case 'message': {
           if (!item.text) break;
@@ -361,6 +372,11 @@ export function handleCodexExecJsonLine(
 
         case 'command_execution': {
           if (!item.command) break;
+          if (item.id) handlers.onToolProgress?.({
+            id: item.id, name: 'command', command: item.command,
+            status: item.status === 'failed' || item.exit_code ? 'failed' : type === 'item.completed' ? 'completed' : 'running',
+            exitCode: item.exit_code ?? undefined, output: item.aggregated_output,
+          });
           state.hasEmittedOutput = true;
           handlers.onReasoningChunk?.(`$ ${item.command}\n`);
           handlers.onTool?.({
@@ -377,6 +393,11 @@ export function handleCodexExecJsonLine(
         }
 
         case 'file_change': {
+          if (item.id) handlers.onToolProgress?.({
+            id: item.id, name: 'fileChange',
+            status: item.status === 'failed' ? 'failed' : type === 'item.completed' ? 'completed' : 'running',
+            path: item.changes?.map(change => change.path).filter(Boolean).join(', '),
+          });
           for (const change of item.changes ?? []) {
             if (!change.path) continue;
             state.hasEmittedOutput = true;
@@ -398,6 +419,10 @@ export function handleCodexExecJsonLine(
         case 'local_shell_call':
         case 'function_call':
         case 'tool_call': {
+          if (item.id) handlers.onToolProgress?.({
+            id: item.id, name: item.name ?? 'tool', command: item.command, path: item.path,
+            status: item.status === 'failed' ? 'failed' : type === 'item.completed' ? 'completed' : 'running',
+          });
           state.hasEmittedOutput = true;
           handlers.onTool?.({
             kind: 'tool_call',
@@ -931,6 +956,8 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
           onReasoningChunk: callbacks?.onReasoningChunk,
           onReasoningEnd: callbacks?.onReasoningEnd,
           onTool: callbacks?.onTool,
+          onToolProgress: callbacks?.onToolProgress,
+          onPlan: callbacks?.onPlan,
           onUsage: callbacks?.onUsage,
           onProviderTokens: (tokens) => { providerTokens = tokens; },
           onThreadId: (threadId) => {
@@ -1263,6 +1290,9 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     if (turnId && turnId !== turn.turnId) return;
 
     switch (method) {
+      case 'turn/plan/updated':
+        turn.callbacks?.onPlan?.(params.plan);
+        return;
       case 'turn/started':
         this.openAppServerReasoning(turn);
         return;
@@ -1307,6 +1337,18 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
   ): void {
     const item = params.item as CodexThreadItem | undefined;
     if (!item?.type) return;
+    if (item.id && ['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'collabAgentToolCall'].includes(item.type)) {
+      const failed = item.error || item.exitCode || ['failed', 'declined', 'cancelled'].includes(item.status ?? '');
+      turn.callbacks?.onToolProgress?.({
+        id: item.id, name: item.type === 'commandExecution' ? 'command' : item.tool ?? item.type,
+        status: failed ? 'failed' : completed ? 'completed' : 'running',
+        command: item.command, output: item.aggregatedOutput ?? undefined,
+        query: item.type === 'webSearch' ? item.query : undefined,
+        diff: item.changes?.length === 1 ? item.changes[0]?.diff : undefined,
+        path: item.changes?.map(change => change.path).filter(Boolean).join(', '),
+        exitCode: item.exitCode ?? undefined, durationMs: item.durationMs ?? undefined,
+      });
+    }
 
     if (item.type === 'agentMessage' && completed && item.text) {
       if (turn.structuredOutputRequested && (!item.phase || item.phase === 'final_answer')) turn.finalAnswer = item.text;

@@ -52,6 +52,7 @@ export const WS_EVENT = {
   ACTIVITY_SNAPSHOT: 'activity_snapshot',
   ACTIVITY_APPENDED: 'activity_appended',
   ACTIVITY_UPDATED: 'activity_updated',
+  TURN_PROGRESS: 'turn_progress',
   PLAYGROUND_CHANGED: 'playground_changed',
   AGENT_MODE_UPDATED: 'agent_mode_updated',
   /** Agent is asking the operator a question: display an inline input card. */

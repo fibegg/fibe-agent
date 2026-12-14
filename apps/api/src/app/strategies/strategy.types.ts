@@ -1,4 +1,5 @@
 import type { ProviderUsageSnapshot } from '@shared/types';
+import type { ToolActivity } from '@shared/types';
 import type { ResponseFormat } from '@shared/response-format';
 export interface AuthConnection {
   sendAuthUrlGenerated(url: string): void;
@@ -40,6 +41,8 @@ export interface TokenUsage {
 }
 
 export interface StreamingCallbacks {
+  onPlan?: (steps: unknown) => void;
+  onToolProgress?: (tool: Omit<ToolActivity, 'name'> & { name?: string }) => void;
   onStructuredOutput?: (value: unknown) => void;
   onReasoningStart?: () => void;
   onReasoningChunk?: (text: string) => void;

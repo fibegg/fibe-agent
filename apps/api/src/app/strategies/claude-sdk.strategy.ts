@@ -1,6 +1,6 @@
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { readUsageCommand } from '../provider-usage/provider-usage-command';
-import { applyWindowRollover, nonnegative, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
+import { applyWindowRollover, asRecord, nonnegative, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
 import {
   claudeAuthUsage,
   claudePlanLabel,
@@ -995,6 +995,31 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
   ): void {
     const nextSessionId = messageSessionId(message);
     if (nextSessionId) state.sessionId = nextSessionId;
+
+    // The complete SDK blocks carry stable tool identities, unlike partial
+    // JSON deltas. Keep the existing streamed tool notifications intact.
+    if (message.type === 'assistant' || message.type === 'user') {
+      const blocks = message.message?.content;
+      if (Array.isArray(blocks)) for (const block of blocks) {
+        if (block.type === 'tool_use') {
+          const input = asRecord(block.input);
+          const query = input.query ?? input.pattern;
+          if (block.name === 'TodoWrite') callbacks?.onPlan?.(input.todos);
+          callbacks?.onToolProgress?.({
+            id: block.id, name: block.name, status: 'running',
+            query: typeof query === 'string' ? query : undefined,
+            command: typeof input.command === 'string' ? input.command : undefined,
+            path: typeof input.file_path === 'string' ? input.file_path : undefined,
+            parentId: message.parent_tool_use_id ?? undefined,
+          });
+        } else if (block.type === 'tool_result') {
+          callbacks?.onToolProgress?.({
+            id: block.tool_use_id, status: block.is_error ? 'failed' : 'completed',
+            output: typeof block.content === 'string' ? block.content : undefined,
+          });
+        }
+      }
+    }
 
     if (message.type === 'assistant') {
       const error = message.error;

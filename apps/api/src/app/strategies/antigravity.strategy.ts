@@ -480,6 +480,12 @@ export class AntigravityStrategy extends AbstractCLIStrategy {
             if (step.step_type === 'tool') {
               const info = step.tool_info ?? {};
               const parameters = info.parameters ?? {};
+              if (step.step_index != null) callbacks?.onToolProgress?.({
+                id: `antigravity-${step.step_index}`, name: info.name || step.tool_name,
+                status: info.error || step.state === 'FAILED' ? 'failed' : step.state === 'DONE' ? 'completed' : 'running',
+                command: parameters.CommandLine, path: parameters.TargetFile || parameters.AbsolutePath,
+                output: info.error?.message ?? info.output,
+              });
               callbacks?.onTool?.({
                 kind: 'tool_call',
                 name: info.name || step.tool_name || 'tool',

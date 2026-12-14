@@ -95,6 +95,8 @@ export class MockStrategy implements AgentStrategy {
       callbacks?.onReasoningChunk?.('Considering the request...\n');
       callbacks?.onReasoningChunk?.('Preparing a helpful response.\n');
       callbacks?.onReasoningEnd?.();
+      callbacks?.onPlan?.([{ content: 'Prepare example', status: 'in_progress' }]);
+      callbacks?.onToolProgress?.({ id: 'example', name: 'Write', path: 'example-output.ts', status: 'running' });
       callbacks?.onTool?.({
         kind: 'file_created',
         name: 'example-output.ts',
@@ -102,6 +104,8 @@ export class MockStrategy implements AgentStrategy {
         summary: 'Sample file created by mock agent',
       });
       timeoutRef.id = setTimeout(() => {
+        callbacks?.onToolProgress?.({ id: 'example', status: 'completed' });
+        callbacks?.onPlan?.([{ content: 'Prepare example', status: 'completed' }]);
         this.streamCancel = null;
         timeoutRef.id = null;
         if (process.env[MOCK_ECHO_PROMPT_ENV] === 'true') {

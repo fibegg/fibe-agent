@@ -684,6 +684,15 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
             });
             return;
           }
+          if (text.includes('show progress')) {
+            yield { type: 'assistant', parent_tool_use_id: 'agent', message: { content: [
+              { type: 'tool_use', id: 'list', name: 'TodoWrite', input: { todos: [{ content: 'Test', status: 'in_progress' }] } },
+              { type: 'tool_use', id: 'cmd', name: 'Bash', input: { command: 'npm test' } },
+            ] } };
+            yield { type: 'user', message: { content: [
+              { type: 'tool_result', tool_use_id: 'cmd', is_error: true, content: 'test failed' },
+            ] } };
+          }
           yield {
             type: 'assistant',
             session_id: `session-${callIndex}`,
@@ -742,6 +751,19 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
     (
       ClaudeSdkStrategy as unknown as { records: Map<string, unknown> }
     ).records.clear();
+  });
+
+  test('tracks Claude todos and nested tool results with bypass permissions', async () => {
+    const strategy = makeStrategy(false, tmpDir);
+    const tools: unknown[] = [];
+    const plans: unknown[] = [];
+    await strategy.executePromptStreaming('show progress', '', () => undefined, {
+      onToolProgress: t => tools.push(t), onPlan: p => plans.push(p),
+    });
+    expect(queryCalls[0].options).toMatchObject({ permissionMode: 'bypassPermissions' });
+    expect(plans).toEqual([[{ content: 'Test', status: 'in_progress' }]]);
+    expect(tools[1]).toMatchObject({ id: 'cmd', command: 'npm test', parentId: 'agent', status: 'running' });
+    expect(tools[2]).toMatchObject({ id: 'cmd', status: 'failed', output: 'test failed' });
   });
 
   test('passes a per-turn schema to the SDK without leaking it into the next query', async () => {

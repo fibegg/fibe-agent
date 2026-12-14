@@ -348,6 +348,7 @@ Each message is JSON with a `type` field.
 | `stream_start`, `stream_chunk`, `stream_end` | Assistant stream lifecycle; `stream_end` may include `usage` and `model`. |
 | `reasoning_start`, `reasoning_chunk`, `reasoning_end`, `thinking_step`, `tool_call`, `file_created` | Activity/thinking/story events. |
 | `activity_snapshot`, `activity_appended`, `activity_updated` | Activity store synchronization. |
+| `turn_progress` | Optional live plan and recent tool activity for one turn, keyed by `activityId`. |
 | `playground_changed` | Playground watcher changed. |
 | `model_updated`, `effort_updated`, `agent_mode_updated` | Shared runtime state changes. |
 | `ask_user_prompt`, `confirm_action_prompt`, `show_image`, `notify`, `set_title` | Local MCP tool events for the chat UI. |
@@ -355,6 +356,35 @@ Each message is JSON with a `type` field.
 
 Provider auth status payloads use `status: "authenticated"` or `status: "unauthenticated"`.
 Structured error payloads may include `code: "NEED_AUTH"`, `code: "AGENT_BUSY"`, or `code: "BLOCKED"` so clients can render auth, busy, and blocked states without parsing message text.
+
+### Turn progress
+
+`turn_progress` carries a complete replacement for the matching activity entry's
+optional `progress` field. Clients can recover it from `activity_snapshot` on
+reconnect. The original story and tool events still work independently.
+
+```json
+{
+  "type": "turn_progress",
+  "activityId": "a1",
+  "progress": {
+    "plan": [{ "text": "Run tests", "status": "in_progress" }],
+    "tools": [{ "id": "t1", "name": "Bash", "command": "npm test", "status": "running" }]
+  }
+}
+```
+
+The Agent keeps up to 50 steps and 24 recent tools per turn. A new plan replaces
+the previous plan, including when a provider clears it. Tool IDs pair starts
+and results within one turn. See `TurnProgress` in `shared/types.ts` for statuses
+and optional fields. A tool without a result when the turn ends is unfinished.
+
+Plan sources include Codex plan updates and task lists, Claude TodoWrite,
+OpenCode todos and Gemini write_todos. Tool fields depend on the provider.
+The activity store retains text previews of up to 500 characters, including
+command output and single-file patches when available. Previews strip terminal
+escapes and redact common credential patterns. Treat activity as private
+workspace data. These events require no client action or approval.
 
 ## WebSocket `/ws-terminal`
 

@@ -31,6 +31,35 @@ describe('createStreamingCallbacks', () => {
     };
   });
 
+  test('publishes bounded activity snapshots with redacted commands, results and plan updates', () => {
+    const stored: unknown[] = [];
+    deps.activityStore.setProgress = (id, progress) => { stored.push({ id, progress }); };
+    const cb = createStreamingCallbacks(deps);
+    cb.onPlan?.([{ step: 'Build', status: 'inProgress' }, { content: 'Test', status: 'pending' }]);
+    cb.onPlan?.([{ content: 'Build', status: 'in_progress' }, { content: 'Test', status: 'pending' }]);
+    cb.onPlan?.([null, {}]);
+    expect(sent).toHaveLength(1);
+    cb.onToolProgress?.({ id: 't', status: 'running', name: 'Bash', command: 'TOKEN=fixture echo hi' });
+    cb.onToolProgress?.({ id: 't', status: 'completed', durationMs: 23, output: 'Bearer fake-token' });
+    cb.onToolProgress?.({ id: 't', status: 'running', name: 'Bash' });
+    expect(sent).toHaveLength(3);
+    const progress = { plan: [{ text: 'Build', status: 'in_progress' }, { text: 'Test', status: 'pending' }],
+      tools: [{ id: 't', status: 'completed', name: 'Bash', command: 'TOKEN=[redacted] echo hi', output: 'Bearer [redacted]', durationMs: 23 }] };
+    expect(sent.at(-1)).toEqual({ type: 'turn_progress', data: { activityId: 'act-1', progress } });
+    expect(stored.at(-1)).toEqual({ id: 'act-1', progress });
+    cb.onPlan?.([]);
+    for (let i = 0; i < 30; i++) cb.onToolProgress?.({ id: String(i), name: 'read', output: 'private file', status: 'completed' });
+    expect(sent.at(-1)?.data?.progress).toMatchObject({ plan: [] });
+    expect(JSON.stringify(sent)).not.toContain('private file');
+    expect((sent.at(-1)?.data?.progress as { tools: unknown[] }).tools).toHaveLength(24);
+    currentActivityId = null;
+    const count = sent.length;
+    cb.onPlan?.([{ content: 'Too late' }]);
+    currentActivityId = 'act-2';
+    cb.onPlan?.([{ content: 'Wrong turn' }]);
+    expect(sent).toHaveLength(count);
+  });
+
   test('onReasoningStart sends REASONING_START', () => {
     const cbs = createStreamingCallbacks(deps);
     cbs.onReasoningStart();

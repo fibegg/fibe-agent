@@ -6,6 +6,7 @@ import type {
   ToolEvent,
 } from '../strategies/strategy.types';
 import { WS_EVENT } from '@shared/ws-constants';
+import { createProgressCallbacks } from './turn-progress';
 
 export interface StreamingCallbacksDeps {
   send: (type: string, data?: Record<string, unknown>) => void;
@@ -20,7 +21,13 @@ export interface StreamingCallbacksDeps {
 export function createStreamingCallbacks(
   deps: StreamingCallbacksDeps
 ): StreamingCallbacks {
+  const activityId = deps.getCurrentActivityId();
   return {
+    ...createProgressCallbacks(progress => {
+      if (!activityId || deps.getCurrentActivityId() !== activityId) return;
+      deps.activityStore.setProgress(activityId, progress);
+      deps.send(WS_EVENT.TURN_PROGRESS, { activityId, progress });
+    }),
     onReasoningStart: () => deps.send(WS_EVENT.REASONING_START, {}),
     onReasoningChunk: (reasoningText) => {
       deps.appendReasoningText(reasoningText);

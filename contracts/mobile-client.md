@@ -50,6 +50,12 @@ An attachment-only send with a document data URL or a missing upload returns 400
 
 `/ws?...&activity=none` skips the connect-time `activity_snapshot` for that connection; live `activity_appended` / `activity_updated` events during a turn are unchanged. Clients that omit the parameter keep receiving the snapshot.
 
+Clients may ignore [turn progress](../docs/API.md#turn-progress). When supported,
+replace the matching activity's optional `progress` field on each `turn_progress`
+event. A missing field means no progress is available. The Agent expects no
+acknowledgment. Diff review comments are composed locally and sent as ordinary
+Chat text only when the user sends the draft.
+
 ## Request replies
 
 Web Settings labels `GET /api/data-privacy/export` and `DELETE /api/data-privacy` as Default conversation actions. The delete confirmation specifies local data for Default, and Settings reloads the chat after a successful response. The export downloads the Default bundle's response as supplied by the runtime. An export containing an attributed assistant row can look like this.

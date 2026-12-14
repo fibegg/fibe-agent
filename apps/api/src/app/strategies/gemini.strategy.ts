@@ -813,6 +813,12 @@ export class GeminiStrategy extends AbstractCLIStrategy {
             streamSessionId = event.session_id;
           if (event.type === 'tool_use') {
             const parameters = event.parameters ?? {};
+            if (event.tool_name === 'write_todos') callbacks?.onPlan?.(parameters.todos);
+            callbacks?.onToolProgress?.({
+              id: event.tool_id, name: event.tool_name, status: 'running',
+              query: parameters.query ?? parameters.pattern,
+              command: parameters.command, path: parameters.file_path || parameters.path,
+            });
             callbacks?.onTool?.({
               kind: 'tool_call',
               name: event.tool_name || 'tool',
@@ -827,13 +833,18 @@ export class GeminiStrategy extends AbstractCLIStrategy {
               timestamp: new Date(),
             });
           }
-          if (event.type === 'tool_result')
+          if (event.type === 'tool_result') {
+            callbacks?.onToolProgress?.({
+              id: event.tool_id, status: event.error || event.status === 'error' || event.status === 'failed' ? 'failed' : 'completed',
+              output: event.error?.message ?? event.output,
+            });
             callbacks?.onStep?.({
               id: event.tool_id,
               title: event.error?.message || event.output || 'Tool complete',
               status: 'complete',
               timestamp: new Date(),
             });
+          }
           if (event.type === 'error' && event.severity === 'error')
             errorResult += `\n${event.message || 'Gemini stream failed'}`;
           if (event.type === 'result') {

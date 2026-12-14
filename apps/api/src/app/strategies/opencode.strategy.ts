@@ -1,3 +1,4 @@
+import { sanitizeLogValue } from './sanitize-log-value';
 import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
 import { addSessionUsage, asRecord, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
 import { opencodeTokens, refreshDeepseekUsage, refreshOpenRouterUsage } from './opencode-provider-usage';
@@ -53,12 +54,6 @@ const OPENCODE_APP_SERVER_TURN_TIMEOUT_ENV =
   'OPENCODE_APP_SERVER_TURN_TIMEOUT_MS';
 const OPENCODE_APP_SERVER_EVENT_LOG_LIMIT = 5;
 const OPENCODE_APP_SERVER_RECENT_EVENT_LIMIT = 12;
-const API_KEY_LOG_PATTERN =
-  /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,})\b/g;
-const SECRET_FIELD_LOG_PATTERN =
-  /(\b(?:authorization|x-api-key|[\w-]*(?:api[-_]?key|token|password|secret))["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:(?:Bearer|Basic)\s+)?(?:\[redacted\]|[^\s,;}\]]+))/gi;
-const AUTH_SCHEME_LOG_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
-const URL_CREDENTIAL_LOG_PATTERN = /\b(https?:\/\/)[^/\s@]+@/gi;
 const MISSING_SESSION_ERROR_PATTERNS = [
   /No conversation found with session ID:/i,
   /\b(conversation|session)\b[^\n]*\b(not found|missing)\b/i,
@@ -209,15 +204,6 @@ function errorDetectionText(error: unknown): string {
   return parts.join('\n');
 }
 
-function sanitizeLogValue(value: string): string {
-  return stripVTControlCharacters(value)
-    .replace(SECRET_FIELD_LOG_PATTERN, '$1[redacted]')
-    .replace(AUTH_SCHEME_LOG_PATTERN, '$1 [redacted]')
-    .replace(URL_CREDENTIAL_LOG_PATTERN, '$1[redacted]@')
-    .replace(API_KEY_LOG_PATTERN, '[redacted]')
-    .slice(0, 500);
-}
-
 function isAbortError(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -348,6 +334,7 @@ interface OpenCodeMessageResponse {
 interface OpenCodeEvent {
   type?: string;
   properties?: {
+    todos?: unknown;
     sessionID?: string;
     messageID?: string;
     partID?: string;
@@ -2226,6 +2213,9 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     }
 
     switch (event.type) {
+      case 'todo.updated':
+        if (props.sessionID === state.sessionId) state.callbacks?.onPlan?.(props.todos);
+        break;
       case 'message.updated':
         state.onTurnProgress?.();
         this.handleOpenCodeMessageInfo(
@@ -2522,6 +2512,18 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     if (state.emittedToolStateByPartId.get(part.id) === serialized) return;
     state.emittedToolStateByPartId.set(part.id, serialized);
     this.markAppServerVisibleOutput(state);
+    const input = asRecord(part.state?.input);
+    const query = input.query ?? input.pattern;
+    const status = part.state?.status;
+    if (part.tool === 'todowrite' && status !== 'error') state.callbacks?.onPlan?.(input.todos);
+    state.callbacks?.onToolProgress?.({
+      id: part.callID || part.id, name: part.tool ?? part.state?.title,
+      query: typeof query === 'string' ? query : undefined,
+      status: status === 'error' || status === 'failed' ? 'failed' : status === 'completed' ? 'completed' : 'running',
+      command: typeof input.command === 'string' ? input.command : undefined,
+      path: typeof input.filePath === 'string' ? input.filePath : undefined,
+      output: typeof part.state?.output === 'string' ? part.state.output : undefined,
+    });
     const toolEvent: ToolEvent = {
       kind: 'tool_call',
       name: part.tool ?? part.state?.title ?? 'tool',

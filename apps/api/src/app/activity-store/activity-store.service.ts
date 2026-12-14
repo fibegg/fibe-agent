@@ -93,6 +93,13 @@ export class ActivityStoreService implements OnModuleDestroy {
     }
   }
 
+  setProgress(activityId: string, progress: NonNullable<StoredActivityEntry['progress']>): void {
+    const activity = this.indexById.get(activityId);
+    if (!activity) return;
+    activity.progress = progress;
+    this.jsonWriter.schedule();
+  }
+
   setUsage(activityId: string, usage: TokenUsage): void {
     const activity = this.indexById.get(activityId);
     if (activity) {

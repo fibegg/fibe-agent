@@ -233,6 +233,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     });
     notify('item/completed', { threadId: msg.params.threadId, turnId, item: { id: 'assistant-1', type: 'agentMessage', phase: 'final_answer', text: message } });
     if (process.env.CODEX_FAKE_MODE === 'interactive') {
+      const scope = { threadId: msg.params.threadId, turnId };
+      const command = { id: 'cmd', type: 'commandExecution', command: 'npm test' };
+      notify('turn/plan/updated', { ...scope, turnId: 'other', plan: [] });
+      notify('turn/plan/updated', { ...scope, plan: [{ step: 'Run tests', status: 'inProgress' }] });
+      notify('item/started', { ...scope, item: command });
+      notify('item/completed', { ...scope, item: { ...command, durationMs: 42, exitCode: 1, aggregatedOutput: 'failed' } });
+      notify('item/completed', { ...scope, item: { id: 'edit', type: 'fileChange', changes: [{ path: 'example.ts', diff: '+test' }] } });
+      notify('item/completed', { ...scope, item: { id: 'search', type: 'webSearch', query: 'example' } });
       console.log(JSON.stringify({ id: 'input', method: 'item/tool/requestUserInput', params: {} }));
     } else if (process.env.CODEX_FAKE_MODE !== 'complete-on-steer') {
       setTimeout(() => completeTurn(msg.params.threadId), delay);
@@ -1468,7 +1476,16 @@ describe('OpenaiCodexStrategy', () => {
     process.env.CODEX_FAKE_REQUESTS_PATH = requests;
     process.env.CODEX_FAKE_MODE = 'interactive';
     const strategy = new OpenaiCodexStrategy(false, { getConversationDataDir: () => join(TEST_HOME, 'interactive'), getEncryptionKey: () => undefined });
-    await strategy.executePromptStreaming('hello', 'gpt-5.4', () => undefined);
+    const tools: unknown[] = [];
+    const plans: unknown[] = [];
+    await strategy.executePromptStreaming('hello', 'gpt-5.4', () => undefined, {
+      onToolProgress: t => tools.push(t), onPlan: p => plans.push(p),
+    });
+    expect(plans).toEqual([[{ step: 'Run tests', status: 'inProgress' }]]);
+    expect(tools[0]).toMatchObject({ id: 'cmd', command: 'npm test', status: 'running' });
+    expect(tools[1]).toMatchObject({ id: 'cmd', durationMs: 42, exitCode: 1, status: 'failed', output: 'failed' });
+    expect(tools[2]).toMatchObject({ id: 'edit', path: 'example.ts', diff: '+test' });
+    expect(tools[3]).toMatchObject({ id: 'search', query: 'example' });
     expect(readJsonl(requests)).toEqual(expect.arrayContaining([
       expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ approvalPolicy: 'never', sandbox: 'danger-full-access' }) }),
       { id: 'input', result: { answers: {} } },
