@@ -444,8 +444,10 @@ export function useChatWebSocket(
       },
       sessions_updated: (d) => {
         if (typeof d.count === 'number') setSessionCount(d.count);
-        if (typeof d.anyProcessing === 'boolean')
+        if (typeof d.anyProcessing === 'boolean') {
           setAnyProcessing(d.anyProcessing);
+          onMessageRef.current?.(d);
+        }
       },
       conversation_id: (_d) => {
         /* acknowledged */

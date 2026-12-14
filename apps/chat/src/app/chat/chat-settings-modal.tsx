@@ -63,6 +63,7 @@ export interface ChatSettingsModalProps {
   onStartAuth: () => void;
   onReauthenticate: () => void;
   onLogout: () => void;
+  sessionActions?: {fork?: () => void; compact?: () => void};
   onResetConversation?: () => void;
   simplicateMode?: boolean;
   onSimplicateModeChange?: (enabled: boolean) => void;
@@ -217,6 +218,7 @@ export function ChatSettingsModal({
   onStartAuth,
   onReauthenticate,
   onLogout,
+  sessionActions,
   onResetConversation,
   simplicateMode = false,
   onSimplicateModeChange,
@@ -422,10 +424,17 @@ export function ChatSettingsModal({
               </button>
             </div>
           </div>
-          {onResetConversation && state !== CHAT_STATES.AWAITING_RESPONSE && (
+          {(sessionActions || onResetConversation) && state !== CHAT_STATES.AWAITING_RESPONSE && (
             <div className="space-y-2.5 border-t border-border pt-4">
               <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t('settings.conversation')}</span>
-              <ResetConversationButton onReset={onResetConversation} />
+              {(['fork','compact'] as const).map(action => {
+                const run = sessionActions?.[action];
+                return run && <button className="block w-full rounded-lg border border-border p-3 text-left hover:bg-muted" key={action} type="button" onClick={run}>
+                  <span className="block text-sm font-medium">{t(action === 'fork' ? 'session.fork' : 'session.compact')}</span>
+                  <span className="block text-xs text-muted-foreground">{t(action === 'fork' ? 'session.forkHint' : 'session.compactHint')}</span>
+                </button>;
+              })}
+              {onResetConversation && <ResetConversationButton onReset={onResetConversation} />}
             </div>
           )}
           {isStandalone && (

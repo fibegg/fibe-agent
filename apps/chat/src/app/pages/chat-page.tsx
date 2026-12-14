@@ -81,6 +81,7 @@ import {
 
 import { getActivityPath } from '../activity-path';
 import { ChatSettingsModal } from '../chat/chat-settings-modal';
+import { QuestionForm } from '../chat/components/question-form';
 import { ChatHeader } from '../chat/chat-header';
 import { ChatErrorBanner } from '../chat/chat-error-banner';
 import { TurnProgressRow } from '../chat/turn-progress-row';
@@ -121,6 +122,7 @@ const LazyDiffPanel = lazy(() =>
 );
 
 interface RuntimeConfigResponse {
+  sessionActions?: boolean;
   agentProviderLabel?: string | null;
   simplicate?: boolean;
   lockChatModel?: boolean;
@@ -196,6 +198,10 @@ export function ChatPage() {
     () => (Array.isArray(rawConversations) ? rawConversations : []),
     [rawConversations],
   );
+  const [sessionControls, setSessionControls] = useState(false);
+  const [sessionRevision, setSessionRevision] = useState(0);
+  const [operation, setOperation] = useState<{id: string; action: 'fork' | 'compact'}>();
+  const [available, setAvailable] = useState<{id: string; fork: boolean; compact: boolean}>();
   const activeConversationReadonly =
     activeConversationId === 'inbox' ||
     conversations.find((c) => c.id === activeConversationId)?.readonly === true;
@@ -323,6 +329,7 @@ export function ChatPage() {
         question: string;
         placeholder?: string;
         suggestions?: string[];
+        questions?: import('@shared/types').FormQuestion[];
       }
     | {
         kind: 'confirm';
@@ -350,7 +357,7 @@ export function ChatPage() {
       setLocalToolItems(prev => [
         ...prev.filter(i => i.kind === 'image'),
         ...(data.pendingPrompts ?? []).map(prompt => prompt.kind === 'question'
-          ? { kind: 'ask' as const, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder, suggestions: prompt.suggestions }
+          ? { kind: 'ask' as const, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder, suggestions: prompt.suggestions, questions: prompt.questions }
           : { kind: 'confirm' as const, questionId: prompt.promptId, message: prompt.message, confirmLabel: prompt.confirmLabel, cancelLabel: prompt.cancelLabel }),
       ]);
     } else if (data.type === 'ask_user_prompt' && data.questionId && data.question) {
@@ -358,7 +365,7 @@ export function ChatPage() {
       const question = data.question;
       setLocalToolItems((prev) => [
         ...prev.filter(i => !('questionId' in i) || i.questionId !== questionId),
-        { kind: 'ask', questionId, question, placeholder: data.placeholder, suggestions: data.suggestions },
+        { kind: 'ask', questionId, question, placeholder: data.placeholder, suggestions: data.suggestions, questions: data.questions },
       ]);
     } else if (
       data.type === 'confirm_action_prompt' &&
@@ -530,6 +537,7 @@ export function ChatPage() {
       .then((config: RuntimeConfigResponse | null) => {
         if (cancelled) return;
         setAgentProviderLabel(config?.agentProviderLabel?.trim() || 'Agent');
+        setSessionControls(config?.sessionActions === true);
         const modelLock = config?.lockChatModel;
         setRuntimeModelLock(typeof modelLock === 'boolean' ? modelLock : undefined);
         if (readStoredSimplicateMode() === null) {
@@ -621,6 +629,9 @@ export function ChatPage() {
         setMessages(prev => reconcileQueue(prev, queue, data.removedMessageId));
         return;
       }
+      // stream_end can precede the final store flush. Recheck availability
+      // when the Agent has actually released the turn reservation.
+      if (data.type === 'sessions_updated') setSessionRevision(value => value + 1);
       if (data.type === 'conversations_updated') void refreshConversations();
       if (data.type === 'message' && data.role && data.body !== undefined) {
         const payload = data as {
@@ -894,6 +905,52 @@ export function ChatPage() {
     },
     [activeConversationId, setSearchQuery, switchConversation],
   );
+
+  const sessionIdle = sessionControls && !activeConversationReadonly && state === CHAT_STATES.AUTHENTICATED &&
+    messagesLoaded && messages.length > 0 && !queuedMessages.length && !operation;
+
+  useEffect(() => {
+    setAvailable(undefined);
+    if (!sessionIdle) return;
+    let active = true;
+    const id = activeConversationId;
+    void apiRequest('/api/conversations/' + encodeURIComponent(id) + '/session-actions')
+      .then(res => res.ok ? res.json() : null)
+      .then(actions => {
+        if (active && (actions?.fork || actions?.compact)) setAvailable({id, fork: actions.fork === true, compact: actions.compact === true});
+      }).catch(() => undefined);
+    return () => { active = false; };
+  }, [sessionIdle, activeConversationId, sessionRevision]);
+
+  const runSessionAction = async (action: 'fork' | 'compact') => {
+    const id = activeConversationId;
+    if (!sessionIdle || available?.id !== id || !available[action]) return;
+    if (action === 'compact' && !window.confirm(t('session.compactHint'))) return;
+    closeSettings();
+    setOperation({id, action});
+    const notify = (message: string, level: string) =>
+      setToasts(prev => [...prev, {id: makeClientId('toast'), message, level}]);
+    try {
+      const response = await apiRequest('/api/conversations/' + encodeURIComponent(id) + '/' + action, {method: 'POST'});
+      if (response.status === 409) return notify(t('session.busy'), 'info');
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (action === 'fork') {
+        if (!result?.id) throw new Error();
+        await refreshConversations();
+        if (activeConversationIdRef.current === id) handleConversationSelect(result.id);
+      } else {
+        if (!result?.ok) throw new Error();
+        notify(t('session.compacted'), 'info');
+      }
+    } catch {
+      notify(t('session.failed'), 'error');
+    } finally { setOperation(undefined); }
+  };
+  const sessionActions = sessionIdle && available?.id === activeConversationId ? {
+    fork: available.fork ? () => void runSessionAction('fork') : undefined,
+    compact: available.compact ? () => void runSessionAction('compact') : undefined,
+  } : undefined;
 
   const handleConversationCreate = useCallback(async (): Promise<void> => {
     setSearchQuery('');
@@ -1321,6 +1378,7 @@ export function ChatPage() {
             }}
           />
           <ChatSettingsModal
+            sessionActions={sessionActions}
             open={settingsOpen}
             onClose={closeSettings}
             state={state}
@@ -1513,6 +1571,7 @@ export function ChatPage() {
         {!viewingFile && !servicePreviewOpen && (
           <>
             <ChatHeader
+              sessionActions={sessionActions}
               isMobile={isMobile}
               agentProvider={agentProvider}
               agentProviderLabel={agentProviderLabel}
@@ -1654,9 +1713,16 @@ export function ChatPage() {
           )}
           {/* Local MCP tool cards: rendered below message list, above input */}
           {!servicePreviewOpen && localToolItems.length > 0 && (
-            <div className="px-3 sm:px-4 md:px-6 flex flex-col gap-1">
+            <div className="max-h-[50dvh] shrink-0 overflow-y-auto px-3 sm:px-4 md:px-6 flex flex-col gap-1">
               {localToolItems.map((item) => {
                 if (item.kind === 'ask') {
+                  if (item.questions?.length) return (
+                    <QuestionForm key={item.questionId} questions={item.questions} id={item.questionId}
+                      onAnswer={answers => send({
+                        action: WS_ACTION.ANSWER_USER_QUESTION, questionId: item.questionId, promptId: item.questionId,
+                        ...(answers ? { answers } : { skipped: true }),
+                      })} />
+                  );
                   return (
                     <QuestionCard
                       key={item.questionId}
@@ -1768,7 +1834,12 @@ export function ChatPage() {
       {!viewingFile && !servicePreviewOpen && !activeConversationReadonly && queuedMessages.length > 0 && (
         <MessageQueue key={activeConversationId} conversationId={activeConversationId} queue={queuedMessages} />
       )}
-      {!viewingFile && !servicePreviewOpen && !activeConversationReadonly && (
+      {operation?.id === activeConversationId && (
+        <p role="status" className="shrink-0 p-3 text-center text-sm text-muted-foreground">
+          {t(operation.action === 'fork' ? 'session.forking' : 'session.compacting')}
+        </p>
+      )}
+      {!viewingFile && !servicePreviewOpen && !activeConversationReadonly && operation?.id !== activeConversationId && (
         <ChatInputArea
           state={state}
           inputValue={inputValue}

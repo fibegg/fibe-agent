@@ -1,6 +1,18 @@
 import type { TranslationKey } from './en';
 
 export const uk: Record<TranslationKey, string> = {
+  'form.skip': 'Пропустити',
+  'form.other': 'Інше',
+  'form.many': 'Оберіть усі потрібні варіанти',
+  'session.fork': 'Створити гілку розмови',
+  'session.compact': 'Стиснути контекст',
+  'session.forkHint': 'Новий чат успадкує історію. Файли залишаться спільними.',
+  'session.compactHint': 'Підсумувати попередній контекст для моделі. Історія чату збережеться.',
+  'session.compacted': 'Контекст стиснуто',
+  'session.busy': 'Зачекайте завершення запиту й повторіть спробу.',
+  'session.failed': 'Не вдалося виконати дію. Перевірте провайдера й повторіть спробу.',
+  'session.forking': 'Створення гілки…',
+  'session.compacting': 'Стискання контексту…',
   'progress.plan': 'План {done}/{total}',
   'progress.tools': 'Останні інструменти',
   'progress.search': 'Пошук «{query}»',

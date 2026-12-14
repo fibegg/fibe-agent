@@ -159,6 +159,7 @@ export interface ServerMessage {
   promptId?: string;
   pendingPrompts?: PendingPrompt[];
   suggestions?: string[];
+  questions?: import('@shared/types').FormQuestion[];
   statusCode?: number;
   question?: string;
   placeholder?: string;

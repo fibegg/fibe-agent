@@ -291,6 +291,7 @@ export interface MoreActionsMenuProps {
   onToggleTonyStarkMode?: () => void;
   simplicateMode: boolean;
   onSimplicateModeChange?: (enabled: boolean) => void;
+  sessionActions?: {fork?: () => void; compact?: () => void};
   onResetConversation?: () => void;
 }
 
@@ -312,6 +313,7 @@ export function MoreActionsMenu({
   onToggleTonyStarkMode,
   simplicateMode,
   onSimplicateModeChange,
+  sessionActions,
   onResetConversation,
 }: MoreActionsMenuProps) {
   const t = useT();
@@ -477,6 +479,14 @@ export function MoreActionsMenu({
                 </button>
               )}
 
+              {(['fork','compact'] as const).map(action => {
+                const run = sessionActions?.[action];
+                return run && <button type="button" role="menuitem" key={action}
+                  className={MORE_MENU_ITEM_CLASS} onClick={() => runAndClose(run)}
+                  title={t(action === 'fork' ? 'session.forkHint' : 'session.compactHint')}>
+                  {t(action === 'fork' ? 'session.fork' : 'session.compact')}
+                </button>;
+              })}
               {onResetConversation && (
                 <button
                   type="button"

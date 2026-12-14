@@ -109,6 +109,7 @@ export interface ChatHeaderProps {
   onPlaygroundLinked?: () => void;
   onPlaygroundUnlinked?: () => void;
   onPlaygroundSmartMount?: () => void;
+  sessionActions?: {fork?: () => void; compact?: () => void};
   onResetConversation?: () => void;
   sessionCount?: number;
   anyProcessing?: boolean;
@@ -170,6 +171,7 @@ export function ChatHeader({
   modelLocked = false,
   onRefreshModels,
   refreshingModels = false,
+  sessionActions,
   onResetConversation,
   sessionCount = 1,
   anyProcessing = false,
@@ -335,6 +337,7 @@ export function ChatHeader({
               </button>
             )}
             <MoreActionsMenu
+              sessionActions={sessionActions}
               playgroundProps={{
                 isMobile,
                 agentName,
