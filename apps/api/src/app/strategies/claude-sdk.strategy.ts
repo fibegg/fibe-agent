@@ -1,3 +1,4 @@
+import { claudeAnswers, elicit } from './provider-questions';
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { readUsageCommand } from '../provider-usage/provider-usage-command';
 import { applyWindowRollover, asRecord, nonnegative, sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
@@ -295,6 +296,7 @@ class AsyncMessageQueue<T> implements AsyncIterable<T>, AsyncIterator<T> {
 
 interface ClaudeSdkConversationRecord {
   query: ClaudeSdkQuery;
+  questions: { pending: number; onChange?: () => void };
   input: AsyncMessageQueue<SDKUserMessage>;
   iterator: AsyncIterator<SDKMessage>;
   recordKey: string;
@@ -759,6 +761,7 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
         model,
         systemPrompt,
         runtimeOptions,
+        callbacks,
       );
       if (record.busy) {
         throw new Error('AGENT_BUSY');
@@ -853,6 +856,48 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
     timer.unref?.();
   }
 
+  sessionReady() { return !!this.readSessionMarker(this.getWorkingDir()); }
+
+  adoptSession(id: string) {
+    this.writeSessionMarker(this.getWorkingDir(), id);
+    if (this.readSessionMarker(this.getWorkingDir()) !== id) throw new Error('Cannot save Claude fork');
+  }
+
+  async forkSession() {
+    const dir = this.getWorkingDir();
+    const source = this.readSessionMarker(dir);
+    if (!source) throw new Error('No Claude session');
+    const sdk = await import('@anthropic-ai/claude-agent-sdk');
+    const { sessionId } = await sdk.forkSession(source, { dir });
+    if (!sessionId || sessionId === source) throw new Error('Invalid Claude fork');
+    return sessionId;
+  }
+
+  async compactSession(model: string) {
+    if (!this.sessionReady()) throw new Error('No Claude session');
+    const record = await this.getOrCreateRecord(this.getWorkingDir(), model, undefined, undefined);
+    if (record.busy) throw new Error('AGENT_BUSY');
+    record.busy = true;
+    const timeout = setTimeout(() => this.closeRecord(record), 180000);
+    try {
+      record.input.enqueue(userTextMessage('/compact', record.sessionId));
+      let compacted = false;
+      while (true) {
+        const {value, done} = await this.nextSdkMessage(record);
+        if (done) break;
+        if (value.type === 'system' && value.subtype === 'compact_boundary') compacted = true;
+        if (value.type === 'result') {
+          if (!value.is_error && compacted) return;
+          break;
+        }
+      }
+      throw new Error('Claude did not confirm compaction');
+    } finally {
+      clearTimeout(timeout);
+      this.closeRecord(record);
+    }
+  }
+
   hasNativeSessionSupport(): boolean {
     return true;
   }
@@ -862,6 +907,7 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
     model: string,
     systemPrompt: string | undefined,
     runtimeOptions: AgentRuntimeOptions | undefined,
+    callbacks?: StreamingCallbacks,
   ): Promise<ClaudeSdkConversationRecord> {
     const recordKey = this.getRecordKey(workspaceDir);
     const existing = ClaudeSdkStrategy.records.get(recordKey);
@@ -901,6 +947,17 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
       blockedArgs: { ...CLAUDE_PROVIDER_ARGS_CONFIG.blockedArgs },
     };
     if (!model.trim()) delete providerArgsConfig.blockedArgs?.['--model'];
+    const questions: ClaudeSdkConversationRecord['questions'] = { pending: 0 };
+    const ask: StreamingCallbacks['askQuestions'] = async (form, signal) => {
+      questions.pending++;
+      questions.onChange?.();
+      try {
+        return await callbacks?.askQuestions?.(form, signal) ?? null;
+      } finally {
+        questions.pending--;
+        questions.onChange?.();
+      }
+    };
     const options: ClaudeSdkOptions = {
       cwd: workspaceDir,
       env: this.getClaudeProcessEnv(envOverrides),
@@ -910,6 +967,11 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
         runtimeOptions?.effort ?? process.env.CLAUDE_EFFORT,
       ),
       permissionMode: 'bypassPermissions',
+      canUseTool: async (tool, input, { signal }) => {
+        if (tool === 'AskUserQuestion') return claudeAnswers(input, ask, signal);
+        return { behavior: 'allow', updatedInput: input };
+      },
+      onElicitation: (request, { signal }) => elicit(request, ask, signal),
       allowDangerouslySkipPermissions: true,
       includePartialMessages: true,
       ...(runtimeOptions?.responseFormat ? { outputFormat: runtimeOptions.responseFormat } : {}),
@@ -934,6 +996,7 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
     const sdkQuery = query({ prompt: input, options });
     const record: ClaudeSdkConversationRecord = {
       query: sdkQuery,
+      questions,
       input,
       iterator: sdkQuery[Symbol.asyncIterator](),
       recordKey,
@@ -969,20 +1032,23 @@ export class ClaudeSdkStrategy extends AbstractCLIStrategy {
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        this.closeRecord(record);
-        reject(
-          new Error(
-            `Claude Code produced no SDK events for ${timeoutMs}ms; the provider turn appears stuck.`,
-          ),
-        );
-      }, timeoutMs);
-      timer.unref?.();
+      record.questions.onChange = () => {
+        if (timer) clearTimeout(timer);
+        // An open operator form has its own timeout in LocalMcpService.
+        if (record.questions.pending) return;
+        timer = setTimeout(() => {
+          this.closeRecord(record);
+          reject(new Error(`Claude Code produced no SDK events for ${timeoutMs}ms; the provider turn appears stuck.`));
+        }, timeoutMs);
+        timer.unref?.();
+      };
+      record.questions.onChange();
     });
 
     try {
       return await Promise.race([record.iterator.next(), timeout]);
     } finally {
+      record.questions.onChange = undefined;
       if (timer) clearTimeout(timer);
     }
   }

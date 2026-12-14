@@ -778,7 +778,7 @@ export class GeminiStrategy extends AbstractCLIStrategy {
         storedSessionId,
       );
 
-      const env: NodeJS.ProcessEnv = getGeminiProcessEnv(this.getProxyEnv());
+      const env: NodeJS.ProcessEnv = getGeminiProcessEnv(this.getProviderRuntimeEnv());
       if (this.useApiTokenMode) {
         const token = this.getApiToken();
         if (token) {

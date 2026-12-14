@@ -81,6 +81,8 @@ if (args[0] === 'serve') {
   const clients = new Set();
   const sessionID = process.env.OPENCODE_FAKE_SESSION_ID || 'ses_fakeOpenCodeSession';
   let messageCounter = 0;
+  let answered;
+  const answerReceived = new Promise(resolve => { answered = resolve; });
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1:' + port);
     record({
@@ -107,6 +109,21 @@ if (args[0] === 'serve') {
         res.write('data: ' + JSON.stringify({ type: 'session.idle', properties: { sessionID } }) + '\\n\\n');
       }
       req.on('close', () => clients.delete(res));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/session/' + sessionID + '/fork') {
+      sendJson(res, 200, {id:'ses_forked'});
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/session/' + sessionID + '/summarize') {
+      const body = await readBody(req);
+      sendJson(res, 200, body.providerID === 'openai' && body.modelID === 'gpt-5.4');
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/question/q1/reply') {
+      record({type:'form-answer',body:await readBody(req)});
+      answered();
+      sendJson(res, 200, true);
       return;
     }
     if (req.method === 'POST' && url.pathname === '/session') {
@@ -249,6 +266,8 @@ if (args[0] === 'serve') {
       sendEvent(clients, { type: 'message.part.updated', properties: { part: { id: reasoningPartID, sessionID: targetSessionId, messageID: assistantMessageID, type: 'reasoning', text: 'thinking' } } });
       const snapshotFirst = process.env.OPENCODE_FAKE_EVENT_ORDER === 'snapshot-first';
       if (prompt.includes('progress-probe')) {
+        sendEvent(clients, {type:'question.asked',properties:{id:'q1',sessionID:targetSessionId,questions:[{question:'Choose',options:[{label:'A'}]}]}});
+        await answerReceived;
         sendEvent(clients, { type: 'todo.updated', properties: { sessionID: 'other', todos: [] } });
         sendEvent(clients, { type: 'todo.updated', properties: { sessionID: targetSessionId, todos: [{ content: 'Build', status: 'completed' }] } });
         for (const status of ['running', 'completed']) {
@@ -1003,7 +1022,7 @@ describe('OpencodeStrategy', () => {
       'openai/gpt-5.4',
       (chunk) => chunks.push(chunk),
       { onReasoningChunk: (chunk) => reasoning.push(chunk),
-        onPlan: p => plans.push(p), onToolProgress: t => tools.push(t) },
+        askQuestions: async () => [['A']], onPlan: p => plans.push(p), onToolProgress: t => tools.push(t) },
     );
 
     const joinedChunks = chunks.join('');
@@ -1022,6 +1041,10 @@ describe('OpencodeStrategy', () => {
       existsSync(join(defaultDir, 'opencode_workspace', 'opencode.json')),
     ).toBe(true);
     expect(existsSync(join(convDir, 'opencode_workspace'))).toBe(false);
+    expect(readFileSync(requestsPath, 'utf8')).toContain('"answers":[["A"]]');
+    expect(await strategy.forkSession('openai/gpt-5.4')).toBe('ses_forked');
+    await strategy.compactSession('openai/gpt-5.4');
+    expect(readFileSync(join(convDir, '.opencode_session'), 'utf8')).toBe('ses_fakeOpenCodeSession');
 
     const requests = readFileSync(requestsPath, 'utf8')
       .trim()

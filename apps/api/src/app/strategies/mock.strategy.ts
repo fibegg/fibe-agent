@@ -78,6 +78,11 @@ export class MockStrategy implements AgentStrategy {
     this.streamCancel?.();
   }
 
+  sessionReady() { return true; }
+  async forkSession() { return crypto.randomUUID(); }
+  adoptSession(_id: string) { /* Mock turns have no provider state. */ }
+  async compactSession() { /* Mock turns have no context window. */ }
+
   executePromptStreaming(
     prompt: string,
     _model: string,
@@ -85,6 +90,19 @@ export class MockStrategy implements AgentStrategy {
     callbacks?: import('./strategy.types').StreamingCallbacks,
     systemPrompt?: string
   ): Promise<void> {
+    if (callbacks?.askQuestions && prompt.trim().endsWith('[mock:questions]')) {
+      const cancel = new AbortController();
+      this.streamCancel = () => cancel.abort();
+      return callbacks.askQuestions([
+        { id: 'database', prompt: 'Choose a database', multiSelect: false, allowCustomText: true,
+          options: [{ label: 'SQLite', description: 'Local' }, { label: 'PostgreSQL' }] },
+        { id: 'checks', prompt: 'Choose checks', multiSelect: true, allowCustomText: false,
+          options: [{ label: 'Tests' }, { label: 'Lint' }] },
+      ], cancel.signal).then(answers => {
+        if (cancel.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
+        onChunk(answers ? JSON.stringify(answers) : 'Skipped');
+      }).finally(() => { this.streamCancel = null; });
+    }
     return new Promise((resolve, reject) => {
       const timeoutRef: { id: ReturnType<typeof setTimeout> | null } = { id: null };
       this.streamCancel = () => {

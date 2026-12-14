@@ -259,6 +259,18 @@ should keep history rows when a queued entry simply begins execution.
 
 ## Recoverable prompts
 
+The optional runtime flags `questionForms` and `sessionActions` default to
+false when absent. Existing clients can keep answering `kind: "question"`
+using its plain `question` text. A multi-question prompt also accepts single
+text answers in sequence. Clients rendering the optional `questions` array
+can send `answers: string[][]` in display order or `skipped: true` through the
+same REST or WebSocket action. See [question forms](../docs/API.md#question-forms).
+
+For [session controls](../docs/API.md#native-session-controls), read
+`GET /api/conversations/:id/session-actions` before offering fork or compact.
+Only the requesting client should switch to the new conversation after a
+successful fork. Compaction leaves message history intact.
+
 Question cards can include an optional `suggestions` array of strings on
 both the socket and the live snapshot. These are editable reply suggestions.
 Free text is always valid, so clients can ignore this field.

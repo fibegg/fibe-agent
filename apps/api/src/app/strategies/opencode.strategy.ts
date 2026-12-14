@@ -1,3 +1,4 @@
+import { formQuestions } from '../local-mcp/question-form';
 import { sanitizeLogValue } from './sanitize-log-value';
 import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
 import { addSessionUsage, asRecord, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
@@ -335,6 +336,9 @@ interface OpenCodeEvent {
   type?: string;
   properties?: {
     todos?: unknown;
+    id?: string;
+    questions?: unknown;
+    requestID?: string;
     sessionID?: string;
     messageID?: string;
     partID?: string;
@@ -350,6 +354,8 @@ interface OpenCodeEvent {
 type OpenCodeTurnSignal = 'visible_output' | 'idle';
 
 interface OpenCodeEventState {
+  questions?: Map<string, AbortController>;
+  onQuestionChange?: () => void;
   structuredOutput?: unknown;
   usageByMessage: Map<string, ProviderSessionUsage>;
   usageByStep: Map<string, { messageId: string; usage: ProviderSessionUsage }>;
@@ -574,6 +580,32 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   prepareWorkingDir(): void {
     this.paths.prepareWorkspace();
   }
+
+  sessionReady() { return useAppServerTransport() && !!this.readStoredSession()?.startsWith('ses_'); }
+
+  adoptSession(id: string) { this.writeStoredSession(id); }
+
+  private async sessionAction(action: 'fork' | 'summarize', model: string) {
+    const id = this.readStoredSession();
+    if (!this.sessionReady() || !id) throw new Error('No OpenCode session');
+    await this.appServer.stop();
+    const server = this.createAppServer(this.getWorkingDir(), this.buildOpencodeEnv());
+    try {
+      await server.start();
+      const {providerID, modelID} = this.resolveAppServerTurn(model);
+      const result = await server.json<OpenCodeSession | boolean>(
+        '/session/' + encodeURIComponent(id) + '/' + action, {
+          method: 'POST', query: this.appServerQuery(), timeoutMs: 180000,
+          body: action === 'fork' ? {} : { providerID, modelID, auto: false },
+        });
+      if (action === 'summarize' && result === true) return id;
+      if (action === 'fork' && typeof result === 'object' && result?.id?.startsWith('ses_') && result.id !== id) return result.id;
+      throw new Error('OpenCode session action failed');
+    } finally { await server.close(); }
+  }
+
+  forkSession(model: string) { return this.sessionAction('fork', model); }
+  async compactSession(model: string) { await this.sessionAction('summarize', model); }
 
   private readStoredSession(): string | null {
     return this.paths.readSessionMarker();
@@ -996,7 +1028,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
   private buildOpencodeEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      ...this.getProxyEnv(),
+      ...this.getProviderRuntimeEnv(),
       ...OpencodeStrategy.YOLO_ENV,
     };
     if (process.env.SESSION_DIR) {
@@ -1655,6 +1687,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
       this.activePromptAbort = null;
       await this.appServerAbort;
       this.appServerAbort = undefined;
+      for (const question of state.questions?.values() ?? []) question.abort();
       this.activeAppServerSessionId = null;
       this.activeAppServerState = null;
       if (!completed || this.streamInterrupted || state.retireAppServerAfterTurn) {
@@ -2046,7 +2079,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
 
     let timeout: NodeJS.Timeout | null = null;
     const allowActivityExtension = timeoutMs >= 30_000;
-    const hardDeadlineAt =
+    let hardDeadlineAt =
       Date.now() +
       (allowActivityExtension
         ? Math.max(timeoutMs, Math.min(timeoutMs * 2, 110_000))
@@ -2073,10 +2106,21 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         }, remaining);
         timeout.unref?.();
       };
-      arm();
+      let pausedAt: number | undefined;
+      state.onQuestionChange = () => {
+        if (state.questions?.size) {
+          if (timeout) clearTimeout(timeout);
+          pausedAt ??= Date.now();
+        } else {
+          if (pausedAt !== undefined) hardDeadlineAt += Date.now() - pausedAt;
+          pausedAt = undefined;
+          arm();
+        }
+      };
+      state.onQuestionChange();
       if (allowActivityExtension) {
         state.onTurnProgress = () => {
-          if (Date.now() < hardDeadlineAt) arm();
+          if (!state.questions?.size && Date.now() < hardDeadlineAt) arm();
         };
       }
     });
@@ -2087,6 +2131,7 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
         timeoutPromise,
       ]);
     } finally {
+      state.onQuestionChange = undefined;
       state.onTurnProgress = undefined;
       if (timeout) clearTimeout(timeout);
     }
@@ -2213,6 +2258,39 @@ export class OpencodeStrategy extends AbstractCLIStrategy {
     }
 
     switch (event.type) {
+      case 'question.asked': {
+        const server = this.activeAppServer;
+        const id = props.id;
+        if (!server || !id || !state.sessionId || props.sessionID !== state.sessionId || !state.messagePostStarted) break;
+        const pending = state.questions ??= new Map();
+        if (pending.has(id)) break;
+        const controller = new AbortController();
+        pending.set(id, controller);
+        state.onQuestionChange?.();
+        const questions = formQuestions(props.questions);
+        const answer = async () => {
+          const answers = questions && await state.callbacks?.askQuestions?.(questions, controller.signal);
+          if (controller.signal.aborted || state.idle || server !== this.activeAppServer) return;
+          await server.json('/question/' + encodeURIComponent(id) + (answers ? '/reply' : '/reject'), {
+            method: 'POST', query: this.appServerQuery(), body: answers ? { answers } : {},
+          });
+        };
+        void answer().catch(() => {
+          if (!controller.signal.aborted) {
+            const error = new Error('OpenCode could not accept the answer');
+            state.rejectTurn(error);
+            state.rejectIdle(error);
+          }
+        }).finally(() => {
+          pending.delete(id);
+          state.onQuestionChange?.();
+        });
+        break;
+      }
+      case 'question.replied':
+      case 'question.rejected':
+        if (props.sessionID === state.sessionId) state.questions?.get(props.requestID ?? props.id ?? '')?.abort();
+        break;
       case 'todo.updated':
         if (props.sessionID === state.sessionId) state.callbacks?.onPlan?.(props.todos);
         break;

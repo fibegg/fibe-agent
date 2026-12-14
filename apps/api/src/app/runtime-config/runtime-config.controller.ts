@@ -12,6 +12,8 @@ export interface RuntimeConfig {
   lockChatModel: boolean;
   structuredOutput: boolean;
   requestReplyLink: boolean;
+  questionForms: boolean;
+  sessionActions: boolean;
 }
 
 function providerLabel(provider: string | null): string | null {
@@ -51,7 +53,10 @@ export class RuntimeConfigController {
   @Get('runtime-config')
   getConfig(): RuntimeConfig {
     const agentProvider = process.env.AGENT_PROVIDER?.trim() || 'claude-code';
+    const strategy = this.strategyRegistry.resolveStrategy();
     return {
+      questionForms: true,
+      sessionActions: !!strategy.forkSession || !!strategy.compactSession,
       userAvatarUrl: process.env.USER_AVATAR_URL?.trim() || null,
       userAvatarBase64: process.env.USER_AVATAR_BASE64?.trim() || null,
       assistantAvatarUrl: process.env.ASSISTANT_AVATAR_URL?.trim() || null,
@@ -61,7 +66,7 @@ export class RuntimeConfigController {
       simplicate: truthy(process.env.SIMPLICATE),
       lockChatModel: truthy(process.env.LOCK_CHAT_MODEL),
       structuredOutput:
-        this.strategyRegistry.resolveStrategy().supportsStructuredOutput?.() ?? false,
+        strategy.supportsStructuredOutput?.() ?? false,
       requestReplyLink: true,
     };
   }

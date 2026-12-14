@@ -624,7 +624,7 @@ export class AntigravityStrategy extends AbstractCLIStrategy {
     const apiKey = this.useApiTokenMode ? this.getApiKey() : null;
     return {
       ...process.env,
-      ...this.getProxyEnv(),
+      ...this.getProviderRuntimeEnv(),
       ...extraEnv,
       HOME: getHomeRootForGeminiDir(geminiDir),
       XDG_CONFIG_HOME:

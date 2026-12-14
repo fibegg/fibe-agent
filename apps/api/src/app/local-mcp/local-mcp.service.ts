@@ -1,5 +1,7 @@
-import type { PendingPrompt } from '@shared/types';
+import type { PendingPrompt, FormQuestion, PromptAnswer } from '@shared/types';
+import { flatQuestion, formQuestions, formReply } from './question-form';
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -145,6 +147,11 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
 
     switch (tool) {
       case LOCAL_TOOL.ASK_USER:
+        if (args.questions !== undefined) {
+          const questions = formQuestions(args.questions);
+          if (!questions || !conversationId) throw new Error('Invalid or unscoped form');
+          return this.askForm(questions, conversationId);
+        }
         return this.askUser(
           str('question') ?? '',
           str('placeholder'),
@@ -204,6 +211,36 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
         throw new Error(`Unknown local tool: ${String(tool)}`);
     }
   }
+
+  async askForm(questions: FormQuestion[], conversationId: string, signal?: AbortSignal): Promise<PromptAnswer> {
+    if (signal?.aborted || (this.hasListener && !this.hasListener(conversationId))) return { skipped: true, answer: '' };
+    const questionId = randomUUID();
+    const prompt: PendingPrompt = {
+      questionId, promptId: questionId, conversationId, kind: 'question',
+      question: flatQuestion(questions), questions, placeholder: '',
+    };
+    const reply = this.waitForReply<PromptAnswer>(prompt);
+    const cancel = () => {
+      if (this.pending.has(questionId)) this.resolveQuestion(questionId, { skipped: true }, conversationId);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      this.outbound$.next({ type: WS_EVENT.ASK_USER_PROMPT, data: { ...prompt } });
+      const result = await reply;
+      if (result.answers && result.answers.length < questions.length) {
+        const rest = await this.askForm(questions.slice(result.answers.length), conversationId, signal);
+        if (!rest.answers) return rest;
+        return {answers: [...result.answers, ...rest.answers], answer: result.answer + '\n' + rest.answer};
+      }
+      return result;
+    } catch {
+      return { skipped: true, answer: '' };
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+
+  hasListener?: (conversationId: string) => boolean;
 
   private askUser(
     question: string,
@@ -329,9 +366,15 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
 
   resolveQuestion(questionId: string, payload: unknown, conversationId?: string): void {
     const p = this.pending.get(questionId);
-    const body = payload as { answer?: unknown; confirmed?: unknown } | null;
-    if (!p || (conversationId !== undefined && p.prompt.conversationId && p.prompt.conversationId !== conversationId) ||
-      (p.prompt.kind === 'question' ? typeof body?.answer !== 'string' : typeof body?.confirmed !== 'boolean')) {
+    const body = payload as PromptAnswer | null;
+    if (!p || (conversationId !== undefined && p.prompt.conversationId && p.prompt.conversationId !== conversationId)) {
+      throw new ConflictException({ error: 'stale_prompt' });
+    }
+    if (p.prompt.kind === 'question' && p.prompt.questions) {
+      const result = body && formReply(p.prompt.questions, body);
+      if (!result) throw new BadRequestException({ error: 'invalid_answers' });
+      payload = result;
+    } else if (p.prompt.kind === 'question' ? typeof body?.answer !== 'string' : typeof body?.confirmed !== 'boolean') {
       throw new ConflictException({ error: 'stale_prompt' });
     }
     clearTimeout(p.timer);

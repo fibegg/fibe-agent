@@ -152,7 +152,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   record(msg);
 
   if (msg.id === 'input' && msg.result) {
-    console.log(JSON.stringify({ id: 'form', method: 'mcpServer/elicitation/request', params: {} }));
+    console.log(JSON.stringify({ id: 'form', method: 'mcpServer/elicitation/request', params: { threadId, turnId, mode:'form', requestedSchema: {type:'object', properties: {city:{type:'string'}}} } }));
     return;
   }
   if (msg.id === 'form' && msg.result) {
@@ -205,6 +205,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
 
+  if (msg.method === 'thread/fork') {
+    respond(msg.id, { thread: { id: 'forked-thread' } });
+    return;
+  }
+  if (msg.method === 'thread/compact/start') {
+    respond(msg.id, {});
+    notify('turn/completed', {threadId:'unrelated', turn:{status:'failed'}});
+    setTimeout(() => notify('turn/completed', {threadId:msg.params.threadId,turn:{status:'completed'}}), 10);
+    return;
+  }
   if (msg.method === 'thread/resume') {
     respond(msg.id, {
       thread: {
@@ -241,7 +251,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       notify('item/completed', { ...scope, item: { ...command, durationMs: 42, exitCode: 1, aggregatedOutput: 'failed' } });
       notify('item/completed', { ...scope, item: { id: 'edit', type: 'fileChange', changes: [{ path: 'example.ts', diff: '+test' }] } });
       notify('item/completed', { ...scope, item: { id: 'search', type: 'webSearch', query: 'example' } });
-      console.log(JSON.stringify({ id: 'input', method: 'item/tool/requestUserInput', params: {} }));
+      console.log(JSON.stringify({ id: 'input', method: 'item/tool/requestUserInput', params: { ...scope, questions: [{id:'db', question:'Database?', options:[{label:'SQLite'}]}] } }));
     } else if (process.env.CODEX_FAKE_MODE !== 'complete-on-steer') {
       setTimeout(() => completeTurn(msg.params.threadId), delay);
     }
@@ -1467,6 +1477,29 @@ describe('OpenaiCodexStrategy', () => {
     },
   );
 
+  test('Codex answers native questions, forks and waits for compaction on the source thread', async () => {
+    process.env.CODEX_AGENT_TRANSPORT = 'app-server';
+    const fake = join(TEST_HOME, 'fake-codex-app-server');
+    const requests = join(TEST_HOME, 'requests.jsonl');
+    writeFakeCodexAppServer(fake);
+    process.env.CODEX_BIN = fake;
+    process.env.CODEX_FAKE_REQUESTS_PATH = requests;
+    process.env.CODEX_FAKE_MODE = 'interactive';
+    const strategy = new OpenaiCodexStrategy(false, { getConversationDataDir: () => join(TEST_HOME, 'forms') });
+    await strategy.executePromptStreaming('hello', 'gpt-5.4', () => undefined, {
+      askQuestions: async questions => [[questions[0].id === 'db' ? 'SQLite' : 'Warsaw']],
+    });
+    expect(strategy.sessionReady()).toBe(true);
+    expect(await strategy.forkSession('gpt-5.4')).toBe('forked-thread');
+    await strategy.compactSession('gpt-5.4');
+    expect(readJsonl(requests)).toEqual(expect.arrayContaining([
+      { id:'input', result:{answers:{db:{answers:['SQLite']}}} },
+      { id:'form', result:{action:'accept', content:{city:'Warsaw'}, _meta:null} },
+      expect.objectContaining({method:'thread/fork', params:expect.objectContaining({approvalPolicy:'never'})}),
+      expect.objectContaining({method:'thread/compact/start', params:expect.objectContaining({threadId:expect.not.stringMatching(/forked-thread/)})}),
+    ]));
+  });
+
   test('headless Codex completes a turn that waits on user input and elicitation', async () => {
     process.env.CODEX_AGENT_TRANSPORT = 'app-server';
     const fake = join(TEST_HOME, 'fake-codex-app-server');
@@ -1487,7 +1520,8 @@ describe('OpenaiCodexStrategy', () => {
     expect(tools[2]).toMatchObject({ id: 'edit', path: 'example.ts', diff: '+test' });
     expect(tools[3]).toMatchObject({ id: 'search', query: 'example' });
     expect(readJsonl(requests)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ approvalPolicy: 'never', sandbox: 'danger-full-access' }) }),
+      expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ approvalPolicy: 'never', sandbox: 'danger-full-access',
+        config: { 'features.default_mode_request_user_input': true } }) }),
       { id: 'input', result: { answers: {} } },
       { id: 'form', result: { action: 'cancel', content: null, _meta: null } },
     ]));

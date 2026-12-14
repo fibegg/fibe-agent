@@ -87,6 +87,9 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | POST | `/api/agent/queue/reorder` | Bearer | Reorder queued turns. |
 | GET | `/api/conversations` | Bearer | List visible conversations with processing state. |
 | POST | `/api/conversations` | Bearer | Create a conversation. Body may include `id`, `conversationId`, `conversation_id`, and `title`. |
+| GET | `/api/conversations/:id/session-actions` | Bearer | Current availability as `{ fork: boolean, compact: boolean }`. |
+| POST | `/api/conversations/:id/fork` | Bearer | Fork the latest idle session. Returns 201 with the new conversation metadata. |
+| POST | `/api/conversations/:id/compact` | Bearer | Summarize the provider context. Returns 200 with `{ ok: true }` after completion. |
 | PATCH | `/api/conversations/:id/title` | Bearer | Rename a conversation. |
 | PATCH | `/api/conversations/:id` | Bearer | Update conversation metadata, currently title. |
 | DELETE | `/api/conversations/:id` | Bearer | Delete a user-created conversation and its state directory. Protected conversations return `{ ok: false }`. |
@@ -241,6 +244,29 @@ Blocking calls time out after `ASK_USER_TIMEOUT_MS` (default 300000).
 to 80 characters). Selecting a suggestion fills the editable answer.
 Submission still returns `{ answer: string }` and accepts free text.
 
+### Question forms
+
+`questionForms: true` in runtime config enables the optional `questions` array
+on scoped `ask_user` calls, `ask_user_prompt` events and pending question
+snapshots. The event keeps `kind: "question"` and a flattened `question`.
+Forms contain 1–8 ordered items, each with `id`, `prompt`, optional `header`,
+`multiSelect`, `allowCustomText` and up to 16 options with a `label` and
+optional `description`. The MCP call also takes the existing plain question.
+
+Send `{ "answers": [["SQLite"], ["Tests", "Lint"]] }` or `{ "skipped": true }`
+to the existing prompt answer endpoint. WebSocket `answer_user_question`
+uses the same fields with `promptId`. Each inner list answers one item.
+The MCP result includes the ordered answers and a readable `answer`.
+Older clients can send one text answer per line or answer follow-up cards
+one at a time. Invalid structured REST answers return 400 and leave the
+prompt open. The first valid response wins.
+
+Native forms cover Claude AskUserQuestion, Codex request_user_input,
+OpenCode question and simple MCP string or enum fields. Unsupported
+elicitation schemas and URL flows are cancelled. Forms without an attached
+conversation client, expired forms and skipped forms return no user choice.
+The mock provider accepts a prompt ending in `[mock:questions]` for testing.
+
 When a prompt is answered or expires, `prompt_closed` carries its `promptId` to
 the same subscribers as the original card. Replies stay private. A scoped
 prompt adds `waitingForInput: true` to its row in `GET /api/conversations`.
@@ -356,6 +382,21 @@ Each message is JSON with a `type` field.
 
 Provider auth status payloads use `status: "authenticated"` or `status: "unauthenticated"`.
 Structured error payloads may include `code: "NEED_AUTH"`, `code: "AGENT_BUSY"`, or `code: "BLOCKED"` so clients can render auth, busy, and blocked states without parsing message text.
+
+### Native session controls
+
+When `GET /api/runtime-config` advertises `sessionActions: true`, check availability
+for the current conversation. Claude SDK, Codex app-server and OpenCode serve
+support both actions. A saved provider session and Chat history are required.
+Empty, read-only, busy and queued conversations and those awaiting input do
+not offer actions. The mock provider simulates both operations for tests.
+
+POST with no body. A concurrent operation or unavailable control returns 409.
+Provider errors return 502. A fork resumes a separate native session with a
+copy of messages, activity and referenced uploads. It inherits no delivery
+receipts or pending work. Workspace files stay shared. Compaction changes
+provider context in place and preserves the Chat transcript. Both operations
+retain the existing provider approval settings.
 
 ### Turn progress
 

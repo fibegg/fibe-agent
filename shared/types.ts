@@ -53,11 +53,22 @@ export interface AttachmentMetadata {
   kind: 'image' | 'document';
 }
 
+export interface FormQuestion {
+  id: string;
+  header?: string;
+  prompt: string;
+  options: { label: string; description?: string }[];
+  multiSelect: boolean;
+  allowCustomText: boolean;
+}
+
+export type PromptAnswer = { answer?: string; confirmed?: boolean; answers?: string[][]; skipped?: boolean };
+
 export type PendingPrompt = {
   promptId: string;
   questionId: string;
   conversationId?: string;
-} & ({ kind: 'question'; question: string; placeholder: string; suggestions?: string[] } | {
+} & ({ kind: 'question'; question: string; placeholder: string; suggestions?: string[]; questions?: FormQuestion[] } | {
   kind: 'confirmation'; message: string; confirmLabel: string; cancelLabel: string;
 });
 

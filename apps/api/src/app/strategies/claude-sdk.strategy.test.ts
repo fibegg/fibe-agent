@@ -645,6 +645,7 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
       ClaudeSdkStrategy as unknown as { records: Map<string, unknown> }
     ).records.clear();
     mock.module('@anthropic-ai/claude-agent-sdk', () => ({
+      forkSession: async (id: string) => ({sessionId: id + '-fork'}),
       query: ({
         prompt,
         options,
@@ -684,6 +685,7 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
             });
             return;
           }
+          if (text.includes('/compact')) yield { type: 'system', subtype: 'compact_boundary' };
           if (text.includes('show progress')) {
             yield { type: 'assistant', parent_tool_use_id: 'agent', message: { content: [
               { type: 'tool_use', id: 'list', name: 'TodoWrite', input: { todos: [{ content: 'Test', status: 'in_progress' }] } },
@@ -751,6 +753,20 @@ describe('ClaudeSdkStrategy › executePromptStreaming turns', () => {
     (
       ClaudeSdkStrategy as unknown as { records: Map<string, unknown> }
     ).records.clear();
+  });
+
+  test('answers Claude questions in bypass mode and compacts without redirecting the source to its fork', async () => {
+    const strategy = makeStrategy(false, tmpDir);
+    await strategy.executePromptStreaming('hello', '', () => undefined, { askQuestions: async () => [['Tests','Lint']] });
+    const options = queryCalls[0].options as import('@anthropic-ai/claude-agent-sdk').Options;
+    const input = {questions:[{question:'Checks?', multiSelect:true, options:[{label:'Tests'},{label:'Lint'}]}]};
+    const result = await options.canUseTool?.('AskUserQuestion', input, {signal:new AbortController().signal, toolUseID:'q'});
+    expect(result).toMatchObject({behavior:'allow',updatedInput:{answers:{'Checks?':'Tests, Lint'}}});
+    expect(options.permissionMode).toBe('bypassPermissions');
+    expect(await strategy.forkSession()).toBe('session-0-fork');
+    await strategy.compactSession('');
+    expect(queryCalls[1].options.resume).toBe('session-0');
+    expect(receivedPrompts.at(-1)).toContain('/compact');
   });
 
   test('tracks Claude todos and nested tool results with bypass permissions', async () => {

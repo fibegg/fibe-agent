@@ -180,18 +180,21 @@ export class JsonLineRpcProcess {
     }
   }
 
-  private reply(id: JsonLineRpcId, method: string, params: unknown): void {
+  private async reply(id: JsonLineRpcId, method: string, params: unknown): Promise<void> {
     if (this.closed || !this.proc?.stdin?.writable) return;
     let response: JsonLineRpcMessage;
     try {
-      const result = this.options.handleRequest?.(method, params);
+      const pending = this.options.handleRequest?.(method, params);
+      const result = pending instanceof Promise ? await pending : pending;
       response = result === undefined
         ? { id, error: { code: -32601, message: 'Method not found' } }
         : { id, result };
     } catch {
       response = { id, error: { code: -32603, message: 'Internal error' } };
     }
-    this.writeMessage({ ...response });
+    if (this.closed || !this.proc?.stdin?.writable) return;
+    try { this.writeMessage({ ...response }); }
+    catch { this.close(); }
   }
 
   private rejectAll(error: Error): void {

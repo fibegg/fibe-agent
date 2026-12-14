@@ -38,6 +38,8 @@ describe('RuntimeConfigController', () => {
       simplicate: false,
       lockChatModel: false,
       structuredOutput: false,
+      questionForms: true,
+      sessionActions: false,
       requestReplyLink: true,
     });
   });

@@ -204,6 +204,43 @@ describe('LocalMcpService', () => {
     expect((await waiting).result).toEqual({ answer: 'Use an in-memory store' });
   });
 
+  test('validates form answers per conversation and accepts legacy replies one at a time', async () => {
+    const { svc, events } = makeService();
+    const pending = svc.handleToolCall({requestId:'form', conversationId:'a', tool:LOCAL_TOOL.ASK_USER, args:{
+      question:'Review',
+      questions:[{prompt:'Database?', options:[{label:'SQLite'}]}, {prompt:'Checks?',multiSelect:true,allowCustomText:false,options:[{label:'Test'}]}]
+    }});
+    const first = svc.pendingPrompts('a')[0];
+    expect(first).toMatchObject({kind:'question',question:'1. Database? (SQLite)\n2. Checks? (Test)'});
+    expect(svc.pendingPrompts('b')).toHaveLength(0);
+    expect(() => svc.resolveQuestion(first.promptId,{answers:[['X'],['Test']]},'b')).toThrow(ConflictException);
+    expect(() => svc.resolveQuestion(first.promptId,{answers:[['X'],['Unknown']]},'a')).toThrow();
+    expect(() => svc.resolveQuestion(first.promptId,{answers:[['X','Y'],['Test']]},'a')).toThrow();
+    svc.resolveQuestion(first.promptId,{answer:'SQLite'},'a');
+    await Promise.resolve();
+    const next = svc.pendingPrompts('a')[0];
+    expect(next).toMatchObject({question:'Checks? (Test)'});
+    expect(() => svc.resolveQuestion(first.promptId,{answer:'stale'},'a')).toThrow(ConflictException);
+    svc.resolveQuestion(next.promptId,{answer:'Test'},'a');
+    expect(await pending).toMatchObject({ok:true,result:{answer:'SQLite\nTest',answers:[['SQLite'],['Test']]}});
+    expect(events.filter(e=>e.type === WS_EVENT.PROMPT_CLOSED)).toHaveLength(2);
+  });
+
+  test('unattended, cancelled and timed-out forms never grant an answer', async () => {
+    const {svc,events} = makeService(30);
+    const questions = [{id:'x',prompt:'Pick',options:[],multiSelect:false,allowCustomText:true}];
+    svc.hasListener = () => false;
+    expect(await svc.askForm(questions,'chat')).toEqual({skipped:true,answer:''});
+    expect(events).toHaveLength(0);
+    svc.hasListener = () => true;
+    const controller = new AbortController();
+    const pending = svc.askForm(questions,'chat',controller.signal);
+    controller.abort();
+    expect(await pending).toMatchObject({skipped:true});
+    expect(await svc.askForm(questions,'chat')).toMatchObject({skipped:true});
+    expect(svc.pendingPrompts('chat')).toHaveLength(0);
+  });
+
   test('ask_user emits prompt and resolves when resolveQuestion is called', async () => {
     const { svc, events } = makeService(5000);
     const promise = svc.handleToolCall({

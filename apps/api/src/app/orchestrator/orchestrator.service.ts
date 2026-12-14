@@ -188,6 +188,8 @@ export class OrchestratorService implements OnModuleInit {
       }
     }
 
+    this.localMcp.hasListener = id => id !== INBOX_CONVERSATION_ID &&
+      this.sessionRegistry.connected().some(client => client.conversationId === id);
     this.localMcp.outbound$.subscribe((event) => {
       const data = event.data as Record<string, unknown>;
       const conversationId =
@@ -430,6 +432,11 @@ export class OrchestratorService implements OnModuleInit {
     },
   ): Promise<void> {
     if (ctx.destroyed || this.conversationManager.isRetiring(ctx.conversationId)) return;
+    if (this.sessionRegistry.sessionActions?.has(ctx.conversationId) &&
+        [WS_ACTION.SEND_CHAT_MESSAGE, WS_ACTION.QUEUE_MESSAGE, WS_ACTION.STEER_MESSAGE, WS_ACTION.RESET_CONVERSATION].some(action => action === msg.action)) {
+      ctx.send(WS_EVENT.ERROR, { message: ERROR_CODE.AGENT_BUSY });
+      return;
+    }
     const handlers: Record<string, () => Promise<void> | void> = {
       [WS_ACTION.CHECK_AUTH_STATUS]: () => this.checkAndSendAuthStatus(ctx),
       [WS_ACTION.INITIATE_AUTH]: () => this.handleInitiateAuth(ctx),
@@ -482,7 +489,7 @@ export class OrchestratorService implements OnModuleInit {
       [WS_ACTION.ANSWER_USER_QUESTION]: () =>
         this.handleAnswerUserQuestion(
           (msg as { promptId?: string }).promptId ?? (msg as { questionId?: string }).questionId ?? '',
-          (msg as { answer?: string }).answer ?? '',
+          msg as import('@shared/types').PromptAnswer,
           ctx.conversationId,
         ),
       [WS_ACTION.CONFIRM_ACTION_RESPONSE]: () =>
@@ -826,6 +833,9 @@ export class OrchestratorService implements OnModuleInit {
     if (requestedConversationId) {
       if (!this.conversationManager.get(requestedConversationId) || this.conversationManager.isRetiring(requestedConversationId)) {
         return Promise.resolve({ accepted: false, error: 'Conversation not found' });
+      }
+      if (this.sessionRegistry.sessionActions?.has(requestedConversationId)) {
+        return Promise.resolve({ accepted: false, error: ERROR_CODE.AGENT_BUSY });
       }
       processing = this.sessionRegistry.reservedForConversation(requestedConversationId);
     } else if ((busyPolicy === 'queue' || busyPolicy === 'steer') && activeProcessing.length > 0) {
@@ -1673,18 +1683,29 @@ export class OrchestratorService implements OnModuleInit {
         );
       };
       if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
-      await ctx.strategy.executePromptStreaming(
-        fullPrompt,
-        model,
-        (chunk) => {
-          if (responseFormat || !isCurrent()) return;
-          rawReply += chunk;
-          emitVisibleChunk(modeTriggerStream.push(chunk));
-        },
-        callbacks,
-        systemPrompt || undefined,
-        { effort, previousAssistantMessages, ...(responseFormat ? { responseFormat } : {}) },
-      );
+      const prompts = new AbortController();
+      callbacks.askQuestions = async (questions, signal) => {
+        if (!isCurrent() || !questions.length) return null;
+        const reply = await this.localMcp.askForm(questions, ctx.conversationId,
+          signal ? AbortSignal.any([signal, prompts.signal]) : prompts.signal);
+        return reply.answers ?? null;
+      };
+      try {
+        await ctx.strategy.executePromptStreaming(
+          fullPrompt,
+          model,
+          (chunk) => {
+            if (responseFormat || !isCurrent()) return;
+            rawReply += chunk;
+            emitVisibleChunk(modeTriggerStream.push(chunk));
+          },
+          callbacks,
+          systemPrompt || undefined,
+          { effort, previousAssistantMessages, ...(responseFormat ? { responseFormat } : {}) },
+        );
+      } finally {
+        prompts.abort();
+      }
       const afterProvider = retirement();
       if (afterProvider) await afterProvider;
       if (!isCurrent()) return;
@@ -2150,7 +2171,7 @@ export class OrchestratorService implements OnModuleInit {
     await Promise.all([sMsg.flush(), sAct.flush()]);
   }
 
-  private effectiveModel(): string {
+  effectiveModel(): string {
     return this.modelStore.get();
   }
 
@@ -2192,13 +2213,13 @@ export class OrchestratorService implements OnModuleInit {
     return this.localMcp.pendingPrompts(conversationId);
   }
 
-  answerPrompt(conversationId: string, promptId: string, payload: { answer?: string; confirmed?: boolean }): { accepted: true } {
+  answerPrompt(conversationId: string, promptId: string, payload: import('@shared/types').PromptAnswer): { accepted: true } {
     this.localMcp.resolveQuestion(promptId, payload, conversationId);
     return { accepted: true };
   }
 
-  private handleAnswerUserQuestion(questionId: string, answer: string, conversationId: string): void {
-    this.localMcp.resolveQuestion(questionId, { answer }, conversationId);
+  private handleAnswerUserQuestion(questionId: string, { answer, answers, skipped }: import('@shared/types').PromptAnswer, conversationId: string): void {
+    this.localMcp.resolveQuestion(questionId, answers || skipped ? { answers, skipped } : { answer: answer ?? '' }, conversationId);
   }
 
   private handleConfirmActionResponse(

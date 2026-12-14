@@ -1,3 +1,4 @@
+import { codexAnswers, elicit } from './provider-questions';
 import type { ProviderSessionUsage, ProviderUsageSnapshot } from '@shared/types';
 import { sessionUsage, usageSnapshot } from '../provider-usage/provider-usage.snapshot';
 import { codexRateLimits, codexTokenUsage, codexUsageDelta, readCodexRollout } from './codex-provider-usage';
@@ -501,6 +502,59 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     });
   }
 
+  sessionReady() { return useAppServerTransport() && !!this.readSessionId(); }
+
+  adoptSession(id: string) { this.writeSessionId(id); }
+
+  async forkSession(model: string) {
+    const threadId = this.readSessionId();
+    if (!threadId || !useAppServerTransport()) throw new Error('No Codex thread');
+    const server = this.createAppServer();
+    try {
+      await this.initializeAppServer(server);
+      const result = await server.request<CodexThreadResponse>('thread/fork', {
+        ...this.appServerThreadParams(model), threadId, excludeTurns: true, deferGoalContinuation: true,
+      });
+      if (!result.thread?.id || result.thread.id === threadId) throw new Error('Invalid Codex fork');
+      return result.thread.id;
+    } finally { server.close(); }
+  }
+
+  async compactSession(model: string) {
+    const id = this.readSessionId();
+    if (!id || !useAppServerTransport()) throw new Error('No Codex thread');
+    const server = this.createAppServer();
+    try {
+      await this.initializeAppServer(server);
+      const threadId = await this.resumeAppServerThread(server, id, model);
+      if (threadId !== id) throw new Error('Unexpected Codex thread');
+      // The request only acknowledges start. Keep the process alive through
+      // the terminal notification, including when it precedes the RPC reply.
+      await new Promise<void>((resolve, reject) => {
+        let acknowledged = false, completed = false;
+        const timer = setTimeout(() => finish(new Error('Codex compaction timeout')), 180000);
+        const finish = (error?: Error) => {
+          if (!error && !(acknowledged && completed)) return;
+          clearTimeout(timer);
+          off();
+          offClose();
+          if (error) reject(error); else resolve();
+        };
+        const offClose = server.onClose(error => finish(error));
+        const off = server.onNotification(event => {
+          const params = event.params as {threadId?: string; turn?: {status?: string}} | undefined;
+          if (params?.threadId !== id) return;
+          if (event.method === 'turn/completed') {
+            if (params.turn?.status !== 'completed') return finish(new Error('Codex compaction failed'));
+            completed = true;
+            finish();
+          }
+        });
+        server.request('thread/compact/start', {threadId}).then(() => { acknowledged = true; finish(); }, finish);
+      });
+    } finally { server.close(); }
+  }
+
   private getCodexHomeForSession(): string {
     return getCodexHome();
   }
@@ -931,7 +985,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
       const codexProcess = spawn(getCodexCommand(), args, {
         env: {
           ...process.env,
-          ...this.getProxyEnv(),
+          ...this.getProviderRuntimeEnv(),
           CODEX_HOME: this.getCodexHomeForSession(),
         },
         cwd: playgroundDir,
@@ -1066,7 +1120,7 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
       ? `${systemPrompt}\n${finalPrompt}`
       : finalPrompt;
     const existingSessionId = this.readSessionId();
-    const appServer = this.createAppServer();
+    const appServer = this.createAppServer(false, callbacks);
     this.appServer = appServer;
 
     const unsubscribe = appServer.onNotification((message) =>
@@ -1120,27 +1174,31 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     }
   }
 
-  private createAppServer(usageOnly = false): JsonLineRpcProcess {
+  private createAppServer(usageOnly = false, callbacks?: StreamingCallbacks): JsonLineRpcProcess {
     return new JsonLineRpcProcess(
       getCodexCommand(),
       ['app-server', '--listen', 'stdio://'],
       {
         env: {
           ...process.env,
-          ...this.getProxyEnv(),
+          ...this.getProviderRuntimeEnv(),
           CODEX_HOME: this.getCodexHomeForSession(),
         },
         cwd: usageOnly ? undefined : this.getWorkingDir(),
         logger: usageOnly ? undefined : this.logger,
         requestTimeoutMs: CODEX_APP_SERVER_REQUEST_TIMEOUT_MS,
-        // Headless sessions have no native input channel. Report skipped
-        // input explicitly without fabricating a user's answer or consent.
-        handleRequest(method) {
+        handleRequest: async (method, raw) => {
+          const params = (raw ?? {}) as Record<string, unknown>;
+          const scoped = this.activeAppServerThreadId && params.threadId === this.activeAppServerThreadId &&
+            (!this.activeAppServerTurnId || !params.turnId || params.turnId === this.activeAppServerTurnId);
+          const ask = scoped ? callbacks?.askQuestions : undefined;
           switch (method) {
             case 'item/tool/requestUserInput':
-              return { answers: {} };
-            case 'mcpServer/elicitation/request':
-              return { action: 'cancel', content: null, _meta: null };
+              return codexAnswers(params.questions, ask);
+            case 'mcpServer/elicitation/request': {
+              const result = await elicit(params, ask);
+              return { content: null, _meta: null, ...result };
+            }
             default:
               return undefined;
           }
@@ -1196,6 +1254,9 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
       cwd: this.getWorkingDir(),
       approvalPolicy: 'never',
       sandbox: 'danger-full-access',
+      // The pinned CLI otherwise rejects request_user_input in Default mode
+      // before it ever sends the app-server request.
+      config: { 'features.default_mode_request_user_input': true },
       persistExtendedHistory: true,
     };
   }

@@ -129,4 +129,10 @@ export abstract class AbstractCLIStrategy implements AgentStrategy {
   protected getProxyEnv(): Record<string, string> {
     return getProxyEnv(this.conversationDataDir?.getConversationId?.());
   }
+
+  /** Keep nested local MCP forms scoped even when the CLI shares a workspace. */
+  protected getProviderRuntimeEnv(): Record<string, string> {
+    const id = this.conversationDataDir?.getConversationId?.();
+    return { ...this.getProxyEnv(), ...(id ? { FIBE_CHAT_CONVERSATION_ID: id } : {}) };
+  }
 }

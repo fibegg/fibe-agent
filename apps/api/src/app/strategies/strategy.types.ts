@@ -1,5 +1,5 @@
 import type { ProviderUsageSnapshot } from '@shared/types';
-import type { ToolActivity } from '@shared/types';
+import type { ToolActivity, FormQuestion } from '@shared/types';
 import type { ResponseFormat } from '@shared/response-format';
 export interface AuthConnection {
   sendAuthUrlGenerated(url: string): void;
@@ -41,6 +41,7 @@ export interface TokenUsage {
 }
 
 export interface StreamingCallbacks {
+  askQuestions?: (questions: FormQuestion[], signal?: AbortSignal) => Promise<string[][] | null>;
   onPlan?: (steps: unknown) => void;
   onToolProgress?: (tool: Omit<ToolActivity, 'name'> & { name?: string }) => void;
   onStructuredOutput?: (value: unknown) => void;
@@ -102,6 +103,10 @@ export interface AgentCliStrategy {
   supportsImmediateSteer?(): boolean;
   steerAgent?(message: string, queueFallback?: boolean, reportUnknown?: boolean): void | SteerAgentResult | Promise<void | SteerAgentResult>;
   hasNativeSessionSupport?(): boolean;
+  sessionReady?(): boolean;
+  forkSession?(model: string): Promise<string>;
+  adoptSession?(id: string): void;
+  compactSession?(model: string): Promise<void>;
   executePromptStreaming(
     prompt: string,
     model: string,

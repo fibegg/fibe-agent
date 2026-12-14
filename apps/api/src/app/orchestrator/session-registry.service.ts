@@ -40,6 +40,11 @@ export class SessionRegistryService {
   private readonly logger = new Logger(SessionRegistryService.name);
   private readonly sequences = new Map<string, { streamId: string; revision: number }>();
   private readonly sessions = new Map<string, SessionContext>();
+  readonly sessionActions = new Set<string>();
+
+  strategyFor(id: string) {
+    return this.strategyRegistry.resolveStrategy(this.conversationManager.dataDirProvider(id));
+  }
   /** Per-conversation session sets for O(k) broadcastToConversation. */
   private readonly byConversation = new Map<string, Set<SessionContext>>();
   /** Cached result of `all()`: invalidated on create/destroy. */

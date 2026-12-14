@@ -1,5 +1,7 @@
 import {
+  BadGatewayException,
   BadRequestException,
+  ConflictException,
   Body,
   Controller,
   Delete,
@@ -14,6 +16,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { forkUploads } from './fork-uploads';
 import type { FastifyReply } from 'fastify';
 import {
   ConversationManagerService,
@@ -105,6 +108,7 @@ export class ConversationsController {
 
   @Delete(':id')
   async delete(@Param('id') id: string): Promise<{ ok: boolean }> {
+    if (this.sessionRegistry.sessionActions?.has(id)) throw new ConflictException('AGENT_BUSY');
     if (id === DEFAULT_CONVERSATION_ID || id === INBOX_CONVERSATION_ID) {
       return { ok: false };
     }
@@ -177,9 +181,86 @@ export class ConversationsController {
 
   @Post(':id/prompts/:promptId/answer')
   @HttpCode(HttpStatus.OK)
-  answerPrompt(@Param('id') id: string, @Param('promptId') promptId: string, @Body() body: { answer?: string; confirmed?: boolean }) {
+  answerPrompt(@Param('id') id: string, @Param('promptId') promptId: string, @Body() body: import('@shared/types').PromptAnswer) {
     this.requireBundle(id);
     return this.orchestrator.answerPrompt(id, promptId, body);
+  }
+
+  @Get(':id/session-actions')
+  sessionActions(@Param('id') id: string) {
+    const source = this.requireBundle(id);
+    if (id === INBOX_CONVERSATION_ID || source.meta.readonly || !source.messageStore.count() ||
+        this.convManager.isRetiring(id) || this.sessionRegistry.sessionActions.has(id) ||
+        this.sessionRegistry.reservedForConversation(id) || this.orchestrator.pendingPrompts(id).length) {
+      return {fork: false, compact: false};
+    }
+    const strategy = this.sessionRegistry.strategyFor(id);
+    const ready = !!strategy.sessionReady?.();
+    return {
+      fork: ready && !!strategy.forkSession && !!strategy.adoptSession,
+      compact: ready && !!strategy.compactSession,
+    };
+  }
+
+  @Post(':id/fork')
+  fork(@Param('id') id: string) {
+    return this.runSessionAction(id, 'fork');
+  }
+
+  @Post(':id/compact')
+  @HttpCode(HttpStatus.OK)
+  compact(@Param('id') id: string) {
+    return this.runSessionAction(id, 'compact');
+  }
+
+  private async runSessionAction(id: string, action: 'fork' | 'compact') {
+    const source = this.requireBundle(id);
+    const registry = this.sessionRegistry;
+    if (!this.sessionActions(id)[action]) throw new ConflictException('Session action unavailable');
+    registry.sessionActions.add(id);
+    let target: string | undefined;
+    try {
+      const strategy = registry.strategyFor(id);
+      const model = this.orchestrator.effectiveModel();
+      if (action === 'compact') {
+        if (!strategy.compactSession) throw new Error('Unsupported provider');
+        await strategy.compactSession(model);
+        return {ok: true};
+      }
+      if (!strategy.forkSession) throw new Error('Unsupported provider');
+      const nativeId = await strategy.forkSession(model);
+      if (!nativeId || this.convManager.get(id) !== source || this.convManager.isRetiring(id)) {
+        throw new Error('Source changed');
+      }
+      const meta = this.convManager.create(source.meta.title + ' (fork)');
+      target = meta.id;
+      registry.sessionActions.add(target);
+      const destination = this.requireBundle(target);
+      const fork = registry.strategyFor(target);
+      if (!fork.adoptSession) throw new Error('Unsupported provider');
+      fork.adoptSession(nativeId);
+      // Request receipts and attribution belong to the source store only.
+      const messages = structuredClone(source.messageStore.all());
+      for (const message of messages) {
+        delete message.apiRequest;
+        delete message.replyRequestId;
+      }
+      await forkUploads(this.convManager.dataDirFor(id), this.convManager.dataDirFor(target), messages);
+      destination.messageStore.hydrate(messages);
+      destination.activityStore.hydrate(structuredClone(source.activityStore.all()));
+      await Promise.all([destination.messageStore.flush(true), destination.activityStore.flush()]);
+      registry.broadcast(WS_EVENT.CONVERSATIONS_UPDATED, {});
+      return meta;
+    } catch {
+      if (target) {
+        const failed = target;
+        await this.convManager.delete(failed, () => registry.destroyConversation(failed));
+      }
+      throw new BadGatewayException('Provider session action failed');
+    } finally {
+      if (target) registry.sessionActions.delete(target);
+      registry.sessionActions.delete(id);
+    }
   }
 
   @Get(':id/provider-traffic')

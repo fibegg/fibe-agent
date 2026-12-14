@@ -60,6 +60,17 @@ const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Optional hint text inside the input field.',
         },
+        questions: {
+          type: 'array', minItems: 1, maxItems: 8,
+          description: 'Optional ordered form. Include a plain-text summary in question. Returns answers as one list of strings per question, or skipped.',
+          items: { type: 'object', required: ['prompt'], properties: {
+            prompt: { type: 'string' }, header: { type: 'string' },
+            multiSelect: { type: 'boolean' }, allowCustomText: { type: 'boolean' },
+            options: { type: 'array', maxItems: 16, items: { type: 'object', required: ['label'], properties: {
+              label: { type: 'string' }, description: { type: 'string' },
+            } } },
+          } },
+        },
         suggestions: {
           type: 'array',
           description: 'Optional short suggested replies. The question must also make sense without them. The user can type any answer.',
@@ -196,7 +207,9 @@ async function callLocalApi(
       requestId,
       tool,
       args,
-      ...(CONVERSATION_ID ? { conversationId: CONVERSATION_ID } : {}),
+      ...(tool === LOCAL_TOOL.ASK_USER && args.questions && process.env.FIBE_CHAT_CONVERSATION_ID
+        ? { conversationId: process.env.FIBE_CHAT_CONVERSATION_ID }
+        : CONVERSATION_ID ? { conversationId: CONVERSATION_ID } : {}),
     }),
   });
 

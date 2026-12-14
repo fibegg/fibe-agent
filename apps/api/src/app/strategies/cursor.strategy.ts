@@ -339,7 +339,7 @@ export class CursorStrategy extends AbstractCLIStrategy {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CURSOR_CONFIG_HOME: this.getCursorHomeForSession(),
-      ...this.getProxyEnv(),
+      ...this.getProviderRuntimeEnv(),
     };
     const storedKey = this.getStoredApiKey();
     if (!env[CURSOR_API_KEY_ENV]?.trim() && storedKey) {
