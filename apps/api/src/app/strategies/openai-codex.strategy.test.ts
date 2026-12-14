@@ -1468,7 +1468,7 @@ describe('OpenaiCodexStrategy', () => {
     process.env.CODEX_FAKE_REQUESTS_PATH = requests;
     process.env.CODEX_FAKE_MODE = 'interactive';
     const strategy = new OpenaiCodexStrategy(false, { getConversationDataDir: () => join(TEST_HOME, 'interactive'), getEncryptionKey: () => undefined });
-    await strategy.executePromptStreaming('hello', 'gpt-5.4', () => {});
+    await strategy.executePromptStreaming('hello', 'gpt-5.4', () => undefined);
     expect(readJsonl(requests)).toEqual(expect.arrayContaining([
       expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ approvalPolicy: 'never', sandbox: 'danger-full-access' }) }),
       { id: 'input', result: { answers: {} } },
