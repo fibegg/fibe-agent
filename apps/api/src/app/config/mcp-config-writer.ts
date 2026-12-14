@@ -10,7 +10,7 @@ const BUNDLED_PLAYWRIGHT_BROWSERS_PATH = '/usr/local/share/ms-playwright';
 const logger = new Logger('McpConfigWriter');
 
 /** A streamable-HTTP entry has serverUrl; a stdio entry has command and args. */
-interface McpServerEntry {
+export interface McpServerEntry {
   serverUrl?: string;
   authHeader?: string;
   bearerTokenEnvVar?: string;
@@ -20,6 +20,36 @@ interface McpServerEntry {
   env?: Record<string, string>;
   headers?: Record<string, string>;
   envHeaders?: Record<string, string>;
+}
+
+let managedFibeMcpOverride: McpServerEntry | null = null;
+
+/**
+ * Registers or clears a runtime override for the built-in `fibe` MCP server
+ * (used by FibeMcpDaemonService to point provider configs at the persistent
+ * loopback Streamable HTTP daemon across initial startup and token refreshes).
+ */
+export function setManagedFibeMcpOverride(entry: McpServerEntry | null): void {
+  managedFibeMcpOverride = entry ? { ...entry } : null;
+}
+
+function collectHttpHeaders(entry: McpServerEntry): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (entry.authHeader) {
+    headers.Authorization = entry.authHeader;
+  }
+  for (const [name, value] of Object.entries(entry.headers ?? {})) {
+    headers[name] = value;
+  }
+  for (const [name, variable] of Object.entries(entry.envHeaders ?? {})) {
+    const value = process.env[variable];
+    if (value !== undefined) headers[name] = value;
+  }
+  return headers;
+}
+
+function isNativeStreamableHttp(entry: McpServerEntry): boolean {
+  return !entry.command && !!entry.serverUrl && entry.type === 'http';
 }
 
 function toNativeJsonEntry(entry: McpServerEntry): Record<string, unknown> {
@@ -53,6 +83,14 @@ function toNativeJsonEntry(entry: McpServerEntry): Record<string, unknown> {
 function toClaudeProjectJsonEntry(
   entry: McpServerEntry,
 ): Record<string, unknown> {
+  if (isNativeStreamableHttp(entry)) {
+    const headers = collectHttpHeaders(entry);
+    return {
+      type: 'http',
+      url: entry.serverUrl,
+      ...(Object.keys(headers).length ? { headers } : {}),
+    };
+  }
   const native = toNativeJsonEntry(entry);
   if (native.command) {
     return {
@@ -62,6 +100,28 @@ function toClaudeProjectJsonEntry(
   }
 
   return native;
+}
+
+function toGeminiJsonEntry(entry: McpServerEntry): Record<string, unknown> {
+  if (isNativeStreamableHttp(entry)) {
+    const headers = collectHttpHeaders(entry);
+    return {
+      httpUrl: entry.serverUrl,
+      ...(Object.keys(headers).length ? { headers } : {}),
+    };
+  }
+  return toNativeJsonEntry(entry);
+}
+
+function toCursorJsonEntry(entry: McpServerEntry): Record<string, unknown> {
+  if (isNativeStreamableHttp(entry)) {
+    const headers = collectHttpHeaders(entry);
+    return {
+      url: entry.serverUrl,
+      ...(Object.keys(headers).length ? { headers } : {}),
+    };
+  }
+  return toNativeJsonEntry(entry);
 }
 
 function toAntigravityJsonEntry(
@@ -307,7 +367,7 @@ const PROVIDER_WRITERS: Record<
 
     const nativeServers: Record<string, unknown> = {};
     for (const [name, entry] of Object.entries(servers)) {
-      nativeServers[name] = toNativeJsonEntry(entry);
+      nativeServers[name] = toGeminiJsonEntry(entry);
     }
 
     const config = {
@@ -360,8 +420,11 @@ const PROVIDER_WRITERS: Record<
     const nativeServers: Record<string, unknown> = {};
     const projectServers: Record<string, unknown> = {};
     for (const [name, entry] of Object.entries(servers)) {
-      nativeServers[name] = toNativeJsonEntry(entry);
-      projectServers[name] = toClaudeProjectJsonEntry(entry);
+      const httpEntry = isNativeStreamableHttp(entry)
+        ? toClaudeProjectJsonEntry(entry)
+        : null;
+      nativeServers[name] = httpEntry ?? toNativeJsonEntry(entry);
+      projectServers[name] = httpEntry ?? toClaudeProjectJsonEntry(entry);
     }
 
     const projectPath = getClaudeProjectMcpConfigPath();
@@ -542,7 +605,7 @@ const PROVIDER_WRITERS: Record<
 
     const nativeServers: Record<string, unknown> = {};
     for (const [name, entry] of Object.entries(servers)) {
-      nativeServers[name] = toNativeJsonEntry(entry);
+      nativeServers[name] = toCursorJsonEntry(entry);
     }
 
     const config = {
@@ -699,6 +762,10 @@ export function writeMcpConfig(
       Object.assign(allServers, servers.servers);
       fullManifest = servers.fullManifest;
     } else logger.warn('MCP_CONFIG_JSON could not be parsed');
+  }
+
+  if (managedFibeMcpOverride && allServers.fibe) {
+    allServers.fibe = { ...managedFibeMcpOverride };
   }
 
   if (extraServers) {

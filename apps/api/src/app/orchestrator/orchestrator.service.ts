@@ -55,6 +55,7 @@ import {
 } from './finish-agent-stream';
 import { createStreamingCallbacks } from './orchestrator-streaming-callbacks';
 import { LocalMcpService } from '../local-mcp/local-mcp.service';
+import { FibeMcpDaemonService } from '../local-mcp/fibe-mcp-daemon.service';
 import {
   SessionContext,
   type BusyPolicy,
@@ -144,6 +145,7 @@ export class OrchestratorService implements OnModuleInit {
     private readonly conversationManager: ConversationManagerService,
     @Optional() private readonly providerUsage?: ProviderUsageService,
     @Optional() private readonly checkpoints?: FileCheckpointsService,
+    @Optional() private readonly fibeMcpDaemon?: FibeMcpDaemonService,
   ) {}
 
   get providerUsageSnapshot() {
@@ -156,6 +158,9 @@ export class OrchestratorService implements OnModuleInit {
       this.fibeSync.syncProviderUsage(providerUsage);
     });
     if (this.providerUsage) this.fibeSync.syncProviderUsage(this.providerUsageSnapshot);
+    // Start the persistent loopback Streamable HTTP Fibe MCP daemon before
+    // writing provider MCP configs so all providers share one warm server.
+    await this.fibeMcpDaemon?.ensureStarted();
     // Build the fibe-local entry here, where we already hold a reference to the
     // LocalMcpService and can use __dirname-based resolution without touching webpack.
     const localServer = this.localMcp.getServerLaunch();
