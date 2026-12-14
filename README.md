@@ -39,7 +39,6 @@ It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs G
 | **Activity sidebar** | Agent reasoning, tool calls, file operations, and status in chronological order. |
 | **File explorer** | Real-time playground file tree; open, edit, view, and save files without leaving the chat. |
 | **Voice input** | Records with `MediaRecorder` and sends the audio as an attachment. |
-| **Gemma MCP Router** | Optional local Ollama model (`gemma3:4b`) that classifies intent and suggests MCP tools. |
 | **File attachments** | Images, audio, PDF, Office, CSV, JSON, or text files up to 20 MB each. |
 | **`@`-mention files** | Type `@` to reference playground files; the API injects their contents into the prompt. |
 | **Conversation persistence** | Messages, activity, model and effort choices, uploads, and provider sessions by conversation id. |
@@ -66,7 +65,6 @@ flowchart LR
     WSTerm["/ws-terminal\n(shell)"]
     REST["/api/*"]
     Orch["Orchestrator"]
-    Gemma["Gemma Router\n(local Ollama)"]
     Strategies["Strategy\nRegistry"]
   end
 
@@ -85,8 +83,7 @@ flowchart LR
   WS --> Orch
   WSTerm --> Orch
   REST --> Orch
-  Orch --> Gemma
-  Gemma --> Strategies
+  Orch --> Strategies
   Strategies --> Gemini
   Strategies --> Claude
   Strategies --> Codex
@@ -114,7 +111,7 @@ Fibe containers receive one built-in local stdio MCP entry through `MCP_CONFIG_J
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | Rules for contributors and coding agents: layout, lockfiles, CI, focused tests, images, adding a provider |
 | [fibe.example.yml](fibe.example.yml), [.env.example](.env.example) | Every setting with its default; local process variables |
-| [docs/API.md](docs/API.md) | REST, WebSocket, structured output, delivery identities, persistence, local MCP tools, Gemma router and logging contract |
+| [docs/API.md](docs/API.md) | REST, WebSocket, structured output, delivery identities, persistence, local MCP tools and logging contract |
 | [MULTI.md](MULTI.md) | Multi-conversation runtime and per-provider session behaviour |
 | [contracts/mobile-client.md](contracts/mobile-client.md) | Mobile client request, response and event contract |
 | [docs/providers/runtime-contracts.md](docs/providers/runtime-contracts.md) | Providers, `AgentStrategy`, authentication modes, credential injection, provider CLI/SDK runtime contracts |

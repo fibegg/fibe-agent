@@ -18,7 +18,6 @@ import { ModelStoreService } from '../model-store/model-store.service';
 import { EffortStoreService } from '../effort-store/effort-store.service';
 import { AgentModeStoreService } from '../agent-mode/agent-mode.store.service';
 import { UploadsService } from '../uploads/uploads.service';
-import type { GemmaRouterService } from '../gemma-router/gemma-router.service';
 import { LocalMcpService } from '../local-mcp/local-mcp.service';
 import {
   WS_ACTION,
@@ -146,7 +145,6 @@ describe('OrchestratorService', () => {
       getModelOptions: () => [],
       getDefaultModel: () => '',
       getDefaultEffort: () => 'max',
-      isGemmaRouterEnabled: () => false,
       isFibeHydrateEnabled: () => !!(options.hydratedMessages || options.hydratedActivity),
     };
     const activityStore = new ActivityStoreService(config as never);
@@ -264,19 +262,8 @@ describe('OrchestratorService', () => {
         });
         return text.trim();
       },
-      injectToolHint: (text: string) => text,
       injectModeHint: (text: string) => text,
     } as unknown as import('./chat-prompt-context.service').ChatPromptContextService;
-    const gemmaRouter = {
-      analyze: async () => ({
-        action: { type: 'DELEGATE_TO_AGENT', tools: [], confidence: 0 },
-        skipped: true,
-      }),
-    } as unknown as GemmaRouterService;
-    const gemmaMcpTools = {
-      refresh: async () => undefined,
-      getTools: () => [],
-    } as unknown as import('../gemma-router/gemma-mcp-tools.service').GemmaMcpToolsService;
     const agentModeStore = new AgentModeStoreService(config as never);
     const stub = localMcp ?? makeLocalMcpStub().service;
     const orch = new OrchestratorService(
@@ -287,8 +274,6 @@ describe('OrchestratorService', () => {
       uploadsService,
       fibeSync,
       chatContext,
-      gemmaRouter,
-      gemmaMcpTools,
       agentModeStore,
       stub,
       conversationManager,
@@ -526,27 +511,6 @@ describe('OrchestratorService', () => {
         const answer = kind === 'structured' ? JSON.stringify(output) : 'The agent produced no visible output.';
         const reply = expectDurableReply(store, requestId, generation, answer);
         if (kind === 'structured') expect(reply.structuredOutput).toEqual(output);
-      });
-    }
-
-    for (const [command, output] of [
-      ['printf cli-answer', 'cli-answer'],
-      ['false', 'Error: Command failed: false'],
-    ]) {
-      test(`direct CLI settles with its saved answer for ${command}`, async () => {
-        const fixture = await createOrchestrator();
-        const { orch, messageStore: store, strategyCalls, waitForBackgroundTasks } = fixture;
-        const requestId = randomUUID();
-        const generation = store.deliveryGeneration();
-        spyOn(orch['config'], 'isGemmaRouterEnabled').mockReturnValue(true);
-        orch['gemmaMcpTools'].getTools = () => [{ name: 'local', description: 'test tool' }];
-        orch['gemmaRouter'].analyze = async () => ({ skipped: false, action: { type: 'EXECUTE_CLI', command } });
-        expect((await sendIdentified(fixture, requestId, generation, 'CLI turn')).accepted).toBe(true);
-        await waitForBackgroundTasks();
-        const reply = store.all().find((row) => row.role === 'assistant');
-        expect(reply?.body).toStartWith(`> ${command}\n\n${output}`);
-        expectDurableReply(store, requestId, generation, reply!);
-        expect(strategyCalls).toHaveLength(0);
       });
     }
 
@@ -3148,57 +3112,5 @@ describe('OrchestratorService', () => {
     expect((fwdEvent?.data as Record<string, unknown>)['questionId']).toBe(
       'q1',
     );
-  });
-
-  test('send_chat_message with EXECUTE_CLI from GemmaRouter short-circuits to CLI execution', async () => {
-    const { service: localMcp } = makeLocalMcpStub();
-    const { orch, ctx } = await createOrchestrator(localMcp);
-    ctx.isAuthenticated = true;
-    orch.isAuthenticated = true;
-
-    const configSpy = spyOn(
-      orch['config'],
-      'isGemmaRouterEnabled',
-    ).mockReturnValue(true);
-    orch['gemmaMcpTools'].getTools = () => [
-      { name: 'fibe', description: 'desc' },
-    ];
-    orch['gemmaRouter'].analyze = async () => ({
-      skipped: false,
-      action: { type: 'EXECUTE_CLI', command: 'echo hello_from_cli' },
-    });
-
-    const observer = orch['sessionRegistry'].create('default');
-    const events: { type: string; data: Record<string, unknown> }[] = [];
-    const snapshots: Array<{ revision: number; streamId: string; streamText: string }> = [];
-    observer.outbound$.subscribe(e => {
-      events.push(e);
-      if ([WS_EVENT.STREAM_START, WS_EVENT.STREAM_CHUNK, WS_EVENT.STREAM_END].includes(e.type as typeof WS_EVENT.STREAM_START)) {
-        snapshots.push(orch['sessionRegistry'].liveConversationState('default'));
-      }
-    });
-
-    await orch.handleClientMessage(ctx, {
-      action: WS_ACTION.SEND_CHAT_MESSAGE,
-      text: 'hello CLI',
-    });
-
-    expect(
-      events.some(
-        (e) =>
-          e.type === WS_EVENT.STREAM_START && e.data.model === 'CLI Router',
-      ),
-    ).toBe(true);
-    const chunkEvents = events.filter((e) => e.type === WS_EVENT.STREAM_CHUNK);
-    expect(chunkEvents.length).toBeGreaterThan(0);
-    const allChunks = chunkEvents.map((e) => String(e.data.text)).join('');
-    expect(allChunks).toContain('hello_from_cli');
-    expect(events.some((e) => e.type === WS_EVENT.STREAM_END)).toBe(true);
-    const lifecycle = events.filter(e => [WS_EVENT.STREAM_START, WS_EVENT.STREAM_CHUNK, WS_EVENT.STREAM_END].includes(e.type as typeof WS_EVENT.STREAM_START));
-    expect(lifecycle.map(e => e.data.revision)).toEqual([1, 2, 3, 4]);
-    expect(lifecycle.every((event, index) => event.data.streamId === snapshots[index].streamId && event.data.revision === snapshots[index].revision)).toBe(true);
-    expect(snapshots[2].streamText).toContain('hello_from_cli');
-
-    configSpy.mockRestore();
   });
 });

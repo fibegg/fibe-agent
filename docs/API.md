@@ -212,8 +212,8 @@ queue as a new turn when either the incoming or active turn is structured;
 REST receipts report `fallbackReason: "structured_output_requires_new_turn"`.
 The schema is included in caller `requestId` deduplication and persisted pending
 request recovery. Reusing a request ID with a different schema returns the
-existing `REQUEST_ID_CONFLICT` error. Structured turns bypass the Gemma direct
-CLI shortcut and answer-text mode-trigger processing.
+existing `REQUEST_ID_CONFLICT` error. Structured turns bypass answer-text
+mode-trigger processing.
 
 ## Persistence
 
@@ -272,15 +272,6 @@ the same subscribers as the original card. Replies stay private. A scoped
 prompt adds `waitingForInput: true` to its row in `GET /api/conversations`.
 The runtime sends a payload-free `conversations_updated` event to refresh
 sidebars when a scoped prompt opens or closes. Processing state is unchanged.
-
-## Gemma router (optional)
-
-With `gemmaRouterEnabled` (or `GEMMA_ROUTER_ENABLED=true`) and a reachable [Ollama](https://ollama.com) (`ollamaUrl`, `gemmaModel`, default `gemma3:4b`), `GemmaRouterService` classifies each request locally, picks tools from the `MCP_CONFIG_JSON` list and, above `gemmaConfidenceThreshold`, prepends `[SYSTEM]Suggested MCP tools: ...[/SYSTEM]` to the provider prompt (stored messages are unchanged). It probes `GET /api/tags` at startup, warms the model with a one-token prompt, and probes again before later requests while Ollama is unavailable; those requests continue without a hint. A timeout or missing model skips the hint (logs show `skipped: true`). `claude-code` receives `.mcp.json` through `--mcp-config <path>`, independent of project trust. Local setup:
-
-```sh
-docker run -d --name ollama -v ollama:/root/.ollama -p 11434:11434 ollama/ollama
-docker exec ollama ollama pull gemma3:4b
-```
 
 ## Container logging
 
@@ -513,7 +504,7 @@ Uploads preserve original filename, media type and byte size in `<storedFilename
 
 `POST /api/conversations/:id/prompts/:promptId/answer` accepts `{ answer: string }` or `{ confirmed: boolean }`, returning `200 { accepted: true }`. Stale, unknown, wrong-conversation and wrong-kind answers return `409 { "error": "stale_prompt" }`. WebSocket `answer_user_question` and `confirm_action_response` carry `promptId` (legacy `questionId` accepted), and stale replies emit `{ type: "error", error: "stale_prompt", statusCode: 409 }`. Web chat fetches live prompts on reconnect and refreshes them after stale replies.
 
-Gemma-routed CLI streams use the same conversation broadcasts and sequencing as provider streams. `stream_start`, `stream_chunk`, `stream_end`, and `queue_updated` carry `streamId` and a monotonically increasing per-conversation `revision`. The live snapshot carries the same epoch identity and latest revision. `queue_updated` contains the full `queue` and `queuedTurns` count after each insertion, removal, edit, reorder or drain. Queue entries include `imageUrls` and `attachmentFilenames` when present. Revisions and stream identity last for the runtime's conversation sequencing epoch and reset with a new identity on runtime restart or conversation deletion/recreation. Subscribe and buffer events before fetching history/live; apply only same-epoch events with revision greater than the snapshot. Refresh on a changed epoch. At stream completion refresh history and deduplicate persisted message IDs. There is no event replay endpoint.
+`stream_start`, `stream_chunk`, `stream_end`, and `queue_updated` carry `streamId` and a monotonically increasing per-conversation `revision`. The live snapshot carries the same epoch identity and latest revision. `queue_updated` contains the full `queue` and `queuedTurns` count after each insertion, removal, edit, reorder or drain. Queue entries include `imageUrls` and `attachmentFilenames` when present. Revisions and stream identity last for the runtime's conversation sequencing epoch and reset with a new identity on runtime restart or conversation deletion/recreation. Subscribe and buffer events before fetching history/live; apply only same-epoch events with revision greater than the snapshot. Refresh on a changed epoch. At stream completion refresh history and deduplicate persisted message IDs. There is no event replay endpoint.
 
 
 ## Native model and effort controls

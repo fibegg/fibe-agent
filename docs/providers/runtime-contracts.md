@@ -24,9 +24,8 @@ that evidence and report unconfigured probes as skipped.
 Set `AGENT_PROVIDER` explicitly in production. `mock` echoes configurable fake
 responses for local UI work without a key.
 
-Each WebSocket message passes through `OrchestratorService`, the optional
-`GemmaRouterService` (see `docs/API.md`), `StrategyRegistryService` and the
-active `AgentStrategy`, which runs or contacts the provider and streams the
+Each WebSocket message passes through `OrchestratorService`,
+`StrategyRegistryService` and the active `AgentStrategy`, which runs or contacts the provider and streams the
 response over the same socket. One HTTP upgrade dispatcher serves `/ws` (chat)
 and `/ws-terminal` (PTY), so their listeners do not compete.
 

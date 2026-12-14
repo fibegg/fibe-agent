@@ -81,9 +81,3 @@ lockChatModel: false
 
 corsOrigins: 'https://fibe.example.com https://*.fibe.example.com'
 frameAncestors: 'https://fibe.example.com https://*.fibe.example.com'
-
-gemmaRouterEnabled: false
-ollamaUrl: http://localhost:11434
-gemmaModel: gemma3:4b
-gemmaConfidenceThreshold: 0.7
-gemmaTimeoutMs: 5000

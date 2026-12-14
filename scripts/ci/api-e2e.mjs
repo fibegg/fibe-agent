@@ -29,8 +29,7 @@ try {
   await new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
   const original = await readFile(path.join(project, 'fixtures/fibe-settings.e2e.yml'), 'utf8');
   await writeFile(path.join(fixture, 'fibe.yml'), original
-    .replace(/^dataDir:.*$/m, `dataDir: ${fixture}/data`)
-    .replace(/^ollamaUrl:.*$/m, 'ollamaUrl: http://127.0.0.1:1'));
+    .replace(/^dataDir:.*$/m, `dataDir: ${fixture}/data`));
   const playgrounds = path.join(fixture, 'playgrounds');
   await mkdir(playgrounds);
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,

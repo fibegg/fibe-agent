@@ -160,31 +160,6 @@
 # JSON blob of files to materialize in the agent workspace at startup.
 # agentRuntimeFilesJson: '[{"path":".env","content":"DATABASE_URL=..."}]'
 
-# Gemma Router (Local LLM Pre-processor)
-#
-# Optionally classify requests with a local Gemma model before the cloud model.
-
-# Enable the Gemma Router.
-# Default: false
-# gemmaRouterEnabled: true
-
-# Ollama server URL.
-# Default: http://localhost:11434
-# ollamaUrl: http://ollama:11434
-
-# Gemma model identifier in Ollama.
-# Default: gemma3:4b
-# gemmaModel: gemma3:4b
-
-# Confidence threshold (0.0 to 1.0).
-# Scores above this threshold use Gemma; lower scores use the cloud model.
-# Default: 0.8
-# gemmaConfidenceThreshold: 0.8
-
-# Timeout (ms) for Gemma inference calls.
-# Default: 30000
-# gemmaTimeoutMs: 30000
-
 # Upload Processing & OCR
 
 # Largest source image converted to PNG for OCR. Applies to WebP, AVIF, HEIC,

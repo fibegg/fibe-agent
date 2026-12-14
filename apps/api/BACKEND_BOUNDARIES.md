@@ -8,7 +8,6 @@ Under `apps/api/src/app/`:
 | --- | --- |
 | `orchestrator` | Agent runs, streaming, session state |
 | `strategies` | Provider adapters and the strategy registry |
-| `gemma-router` | Optional local intent classifier |
 | `agent` | `POST /api/agent/send-message` and queue routes |
 | `agent-files` | Agent-generated files |
 | `agent-mode` | Agent mode state for `set_mode` / `get_mode` |

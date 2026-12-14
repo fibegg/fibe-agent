@@ -1,6 +1,5 @@
 import { ProviderUsageService } from '../provider-usage/provider-usage.service';
 import type { ResponseFormat } from '@shared/response-format';
-import { withGhWrapper } from '../github-token-refresh/github-git-credentials';
 import {
   compileResponseFormat,
   assertStructuredOutputSupport,
@@ -8,12 +7,10 @@ import {
   StructuredOutputError,
 } from '../strategies/structured-output';
 import { ConflictException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
-import { exec } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { isProviderAuthFailureMessage } from '@shared/provider-auth-errors';
 import { ConfigService } from '../config/config.service';
 import { ActivityStoreService } from '../activity-store/activity-store.service';
@@ -56,8 +53,6 @@ import {
   type FinishAgentStreamDeps,
 } from './finish-agent-stream';
 import { createStreamingCallbacks } from './orchestrator-streaming-callbacks';
-import { GemmaRouterService } from '../gemma-router/gemma-router.service';
-import { GemmaMcpToolsService } from '../gemma-router/gemma-mcp-tools.service';
 import { LocalMcpService } from '../local-mcp/local-mcp.service';
 import {
   SessionContext,
@@ -142,8 +137,6 @@ export class OrchestratorService implements OnModuleInit {
     private readonly uploadsService: UploadsService,
     private readonly fibeSync: FibeSyncService,
     private readonly chatPromptContext: ChatPromptContextService,
-    private readonly gemmaRouter: GemmaRouterService,
-    private readonly gemmaMcpTools: GemmaMcpToolsService,
     private readonly agentModeStore: AgentModeStoreService,
     private readonly localMcp: LocalMcpService,
     private readonly conversationManager: ConversationManagerService,
@@ -215,10 +208,6 @@ export class OrchestratorService implements OnModuleInit {
       () => this.agentModeStore.get(),
       (mode) => this.setAgentMode(mode),
     );
-
-    if (this.config.isGemmaRouterEnabled()) {
-      void this.gemmaMcpTools.refresh();
-    }
 
     const defaultBundle = this.conversationManager.getOrCreate(DEFAULT_CONVERSATION_ID);
     if (this.config.isFibeHydrateEnabled()) {
@@ -873,8 +862,7 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   private interruptSession(ctx: SessionContext): void {
-    if (ctx.cliAbort) ctx.cliAbort.abort();
-    else ctx.strategy.interruptAgent?.();
+    ctx.strategy.interruptAgent?.();
   }
 
   interruptFromApi(conversationId?: string): AgentControlResult {
@@ -1458,7 +1446,6 @@ export class OrchestratorService implements OnModuleInit {
         this.logger.warn(`${ctx.lastError}: ${error}`);
         if (isCurrent()) sendRunError({ message: ctx.lastError });
       }
-      ctx.cliAbort = undefined;
       if (isCurrent()) await this.flushStores(ctx);
       ctx.isProcessing = false;
       if (ctx.streamTextAccumulated.trim()) {
@@ -1525,66 +1512,10 @@ export class OrchestratorService implements OnModuleInit {
           })()
         : undefined;
 
-      // Gemma pre-pass: classify user intent → inject MCP tool hints into the prompt.
-      // Runs only when GEMMA_ROUTER_ENABLED=true and Ollama is reachable.
-      // Stored chat history is never modified: only the built prompt changes.
-      let routedText = text;
-      if (!responseFormat && this.config.isGemmaRouterEnabled()) {
-        const mcpTools = this.gemmaMcpTools.getTools();
-        this.logger.log(
-          `[GemmaRouter] input: "${text.slice(0, 80)}", tools: ${mcpTools.length}`,
-        );
-        if (mcpTools.length) {
-          if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
-          const gemmaResult = await this.gemmaRouter.analyze(text, mcpTools);
-          const afterRouter = retirement();
-          if (afterRouter) await afterRouter;
-          if (!isCurrent()) return;
-          this.logger.log(
-            `[GemmaRouter] result: ${JSON.stringify(gemmaResult)}`,
-          );
-          if (!gemmaResult.skipped && gemmaResult.action) {
-            const action = gemmaResult.action;
-            if (action.type === 'EXECUTE_CLI') {
-              if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
-              replyMessage = await this.executeCliDirectly(
-                ctx,
-                action.command,
-                syntheticStepId,
-                syntheticStep,
-                finishDeps(),
-                isCurrent,
-              );
-              return; // Short-circuit Big LLM
-            } else if (action.type === 'DELEGATE_TO_AGENT') {
-              if (
-                action.confidence >= this.config.getGemmaConfidenceThreshold()
-              ) {
-                routedText = this.chatPromptContext.injectToolHint(
-                  text,
-                  action.tools,
-                  action.confidence,
-                );
-                this.logger.log(
-                  `[GemmaRouter] injected hint: tools: [${action.tools.join(', ')}], confidence: ${Math.round(action.confidence * 100)}%`,
-                );
-              } else {
-                this.logger.log(
-                  `[GemmaRouter] no hint injected: confidence: ${action.confidence}`,
-                );
-              }
-            }
-          } else {
-            this.logger.log(`[GemmaRouter] skipped`);
-          }
-        }
-      }
-
       // Mode hint injection: tells the agent CLI what mode the operator has set.
-      // Applied after Gemma routing so the mode frame is the outermost context.
       const currentMode = this.agentModeStore.get();
-      routedText = this.chatPromptContext.injectModeHint(
-        routedText,
+      const routedText = this.chatPromptContext.injectModeHint(
+        text,
         currentMode,
       );
 
@@ -1736,7 +1667,6 @@ export class OrchestratorService implements OnModuleInit {
       const raw = err instanceof Error ? err.message : String(err);
       this.providerUsage?.recordQuotaFailure(raw, usageGeneration);
       if (raw === INTERRUPTED_MESSAGE) {
-        if (ctx.cliAbort?.signal.aborted) accumulated = ctx.streamTextAccumulated;
         finalizePlainText();
         if (accumulated.trim()) {
           replyMessage = finishAgentStream(
@@ -2263,75 +2193,6 @@ export class OrchestratorService implements OnModuleInit {
       ctx.conversationId,
       WS_EVENT.CONVERSATION_RESET,
       { resetAt },
-    );
-  }
-
-  private async executeCliDirectly(
-    ctx: SessionContext,
-    command: string,
-    syntheticStepId: string,
-    syntheticStep: ThinkingStep,
-    deps: FinishAgentStreamDeps,
-    isCurrent: () => boolean,
-  ): Promise<StoredMessage | undefined> {
-    this.logger.log(`[GemmaRouter] executing CLI directly: ${command}`);
-    const model = 'CLI Router';
-    const streamStartedAt = new Date().toISOString();
-    ctx.streamStartedAt = streamStartedAt;
-    ctx.streamTextAccumulated = '';
-    this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_START, { model, startedAt: streamStartedAt });
-    const streamStartEntry: StoredStoryEntry = {
-      id: randomUUID(),
-      type: 'stream_start',
-      message: 'Response started',
-      timestamp: streamStartedAt,
-      details: `Model: ${model}`,
-    };
-    const cliAct = deps.activityStore;
-    const currentActivity = cliAct.createWithEntry(streamStartEntry);
-    ctx.currentActivityId = currentActivity.id;
-    ctx.send(WS_EVENT.ACTIVITY_APPENDED, { entry: currentActivity });
-
-    const execAsync = promisify(exec);
-    const abort = new AbortController();
-    ctx.cliAbort = abort;
-    let cliOut = `> ${command}\n\n`;
-    ctx.streamTextAccumulated = cliOut;
-    this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_CHUNK, { text: cliOut });
-
-    try {
-      const envPath = withGhWrapper(
-        `${process.env['DATA_DIR'] || '/app/data'}/.fibe/bin:/usr/local/bin:${process.env.PATH || ''}`,
-      );
-      const { stdout, stderr } = await execAsync(command, {
-        env: { ...process.env, PATH: envPath },
-        signal: abort.signal,
-      });
-      const retirement = this.conversationManager.waitForRetirement(ctx.conversationId);
-      if (retirement) await retirement;
-      if (!isCurrent()) return undefined;
-      if (abort.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
-      const output =
-        stdout || stderr || 'Command executed successfully with no output.';
-      cliOut += output;
-      ctx.streamTextAccumulated = cliOut;
-      this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_CHUNK, { text: output });
-    } catch (e) {
-      const retirement = this.conversationManager.waitForRetirement(ctx.conversationId);
-      if (retirement) await retirement;
-      if (!isCurrent()) return undefined;
-      if (abort.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
-      const errText = e instanceof Error ? e.message : String(e);
-      cliOut += `Error: ${errText}`;
-      ctx.streamTextAccumulated = cliOut;
-      this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_CHUNK, { text: `Error: ${errText}` });
-    }
-    return finishAgentStream(
-      deps,
-      cliOut,
-      syntheticStepId,
-      syntheticStep,
-      undefined,
     );
   }
 }

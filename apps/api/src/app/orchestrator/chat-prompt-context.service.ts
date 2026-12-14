@@ -62,18 +62,6 @@ export class ChatPromptContextService {
   }
 
   /**
-   * Prepends a system-level MCP tool hint block to the user message text.
-   * This is injected only when GemmaRouter returns a high-confidence suggestion.
-   * The stored chat history is never affected: only the built prompt changes.
-   */
-  injectToolHint(text: string, tools: string[], confidence: number): string {
-    if (!tools.length) return text;
-    const recommended_tools = tools.map((name) => ({ name, confidence }));
-    const hint = `[FIBE]${JSON.stringify({ recommended_tools })}[/FIBE]`;
-    return `${hint}\n${text}`;
-  }
-
-  /**
    * Prepends the current operator mode to the prompt text.
    * This is injected on every request so the agent CLI knows what mode it's operating in.
    * Example: "[MODE]Casting...[/MODE]\n<user message>"

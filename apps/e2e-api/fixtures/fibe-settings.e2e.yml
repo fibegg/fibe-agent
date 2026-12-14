@@ -17,10 +17,6 @@ postInitScript: |
   printf 'SYSCHECK_ENABLED=%s\n' "$SYSCHECK_ENABLED"
   printf 'MCP_CONFIG_JSON=%s\n' "$MCP_CONFIG_JSON"
   printf 'ASK_USER_TIMEOUT_MS=%s\n' "$ASK_USER_TIMEOUT_MS"
-  printf 'GEMMA_ROUTER_ENABLED=%s\n' "$GEMMA_ROUTER_ENABLED"
-  printf 'GEMMA_MODEL=%s\n' "$GEMMA_MODEL"
-  printf 'GEMMA_CONFIDENCE_THRESHOLD=%s\n' "$GEMMA_CONFIDENCE_THRESHOLD"
-  printf 'GEMMA_TIMEOUT_MS=%s\n' "$GEMMA_TIMEOUT_MS"
   printf 'LOCK_CHAT_MODEL=%s\n' "$LOCK_CHAT_MODEL"
   printf 'CORS_ORIGINS=%s\n' "$CORS_ORIGINS"
 cliVersion: 0.78.0-e2e
@@ -54,11 +50,6 @@ mcpConfig:
       args:
         - fixture-server.js
 askUserTimeoutMs: 3456
-gemmaRouterEnabled: true
-ollamaUrl: http://localhost:11434
-gemmaModel: gemma-e2e
-gemmaConfidenceThreshold: 0.42
-gemmaTimeoutMs: 1234
 userAvatarUrl: https://example.test/user.png
 assistantAvatarBase64: data:image/png;base64,ZmliZQ==
 lockChatModel: true

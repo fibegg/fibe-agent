@@ -17,20 +17,20 @@ describe('parseYaml', () => {
   });
   it('parses flat string scalars', () => {
     const result = parseYaml(
-      'agentProvider: gemini\nollamaUrl: http://localhost:11434\n',
+      'agentProvider: gemini\ndefaultModel: gemini-2.5-pro\n',
     );
     expect(result).toEqual({
       agentProvider: 'gemini',
-      ollamaUrl: 'http://localhost:11434',
+      defaultModel: 'gemini-2.5-pro',
     });
   });
 
   it('parses boolean scalars', () => {
     const result = parseYaml(
-      'gemmaRouterEnabled: true\nlockChatModel: false\nsimplicate: true\n',
+      'fibeSyncEnabled: true\nlockChatModel: false\nsimplicate: true\n',
     );
     expect(result).toEqual({
-      gemmaRouterEnabled: true,
+      fibeSyncEnabled: true,
       lockChatModel: false,
       simplicate: true,
     });
@@ -42,8 +42,8 @@ describe('parseYaml', () => {
   });
 
   it('parses float scalars', () => {
-    const result = parseYaml('gemmaConfidenceThreshold: 0.75\n');
-    expect(result).toEqual({ gemmaConfidenceThreshold: 0.75 });
+    const result = parseYaml('sampleRate: 0.75\n');
+    expect(result).toEqual({ sampleRate: 0.75 });
   });
 
   it('parses null values', () => {
@@ -227,11 +227,11 @@ describe('loadFibeSettings', () => {
   });
 
   test('JSON settings win over YAML on conflict', () => {
-    writeFileSync(localYml, 'agentProvider: gemini\ngemmaTimeoutMs: 5000\n');
+    writeFileSync(localYml, 'agentProvider: gemini\naskUserTimeoutMs: 5000\n');
     process.env.FIBE_SETTINGS_JSON = JSON.stringify({ agentProvider: 'mock' });
     const result = loadFibeSettings();
     expect(result.agentProvider).toBe('mock'); // JSON wins
-    expect(result.gemmaTimeoutMs).toBe(5000); // YAML fills the gap
+    expect(result.askUserTimeoutMs).toBe(5000); // YAML fills the gap
   });
 
   test('FIBE_SETTINGS_JSON wins over YAML on websocketMaxConnections conflict', () => {
@@ -279,11 +279,6 @@ describe('applyFibeSettings', () => {
     'LOCK_CHAT_MODEL',
     'SIMPLICATE',
     'WEBSOCKET_MAX_CONNECTIONS',
-    'GEMMA_ROUTER_ENABLED',
-    'OLLAMA_URL',
-    'GEMMA_MODEL',
-    'GEMMA_CONFIDENCE_THRESHOLD',
-    'GEMMA_TIMEOUT_MS',
     'ASK_USER_TIMEOUT_MS',
     'MCP_CONFIG_JSON',
     'OPENCODE_CONFIG_CONTENT',
@@ -392,11 +387,6 @@ describe('applyFibeSettings', () => {
         '    fibe:',
         '      command: fibe',
         'askUserTimeoutMs: 1234',
-        'gemmaRouterEnabled: true',
-        'ollamaUrl: http://ollama:11434',
-        'gemmaModel: gemma3:12b',
-        'gemmaConfidenceThreshold: 0.65',
-        'gemmaTimeoutMs: 9876',
         'ocrConversionMaxBytes: 1048576',
         'ocrConversionMaxOutputBytes: 4194304',
         'userAvatarUrl: https://example.test/user.png',
@@ -444,11 +434,6 @@ describe('applyFibeSettings', () => {
       '{"mcpServers":{"fibe":{"command":"fibe"}}}',
     );
     expect(process.env.ASK_USER_TIMEOUT_MS).toBe('1234');
-    expect(process.env.GEMMA_ROUTER_ENABLED).toBe('true');
-    expect(process.env.OLLAMA_URL).toBe('http://ollama:11434');
-    expect(process.env.GEMMA_MODEL).toBe('gemma3:12b');
-    expect(process.env.GEMMA_CONFIDENCE_THRESHOLD).toBe('0.65');
-    expect(process.env.GEMMA_TIMEOUT_MS).toBe('9876');
     expect(process.env.FIBE_OCR_CONVERSION_MAX_BYTES).toBe('1048576');
     expect(process.env.FIBE_OCR_CONVERSION_MAX_OUTPUT_BYTES).toBe('4194304');
     expect(process.env.USER_AVATAR_URL).toBe('https://example.test/user.png');
@@ -556,22 +541,6 @@ describe('applyFibeSettings', () => {
     applyFibeSettings();
     expect(process.env.AGENT_PROVIDER).toBeUndefined();
     expect(process.env.SYSTEM_PROMPT).toBeUndefined();
-  });
-
-  test('promotes Gemma router settings', () => {
-    process.env.FIBE_SETTINGS_JSON = JSON.stringify({
-      gemmaRouterEnabled: true,
-      ollamaUrl: 'http://ollama:11434',
-      gemmaModel: 'gemma3:4b',
-      gemmaConfidenceThreshold: 0.8,
-      gemmaTimeoutMs: 15000,
-    });
-    applyFibeSettings();
-    expect(process.env.GEMMA_ROUTER_ENABLED).toBe('true');
-    expect(process.env.OLLAMA_URL).toBe('http://ollama:11434');
-    expect(process.env.GEMMA_MODEL).toBe('gemma3:4b');
-    expect(process.env.GEMMA_CONFIDENCE_THRESHOLD).toBe('0.8');
-    expect(process.env.GEMMA_TIMEOUT_MS).toBe('15000');
   });
 
   test('reads YAML and applies env vars from it', () => {

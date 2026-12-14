@@ -10,7 +10,7 @@ material lives elsewhere; link to it instead of copying it here:
 
 | Topic | Where |
 | --- | --- |
-| REST and WebSocket contract, settings promotion, persistence, local MCP tools, Gemma router, logging | [`docs/API.md`](docs/API.md) |
+| REST and WebSocket contract, settings promotion, persistence, local MCP tools, logging | [`docs/API.md`](docs/API.md) |
 | Every setting with defaults | [`fibe.example.yml`](fibe.example.yml), local variables in [`.env.example`](.env.example) |
 | Providers, `AgentStrategy`, auth modes, credential injection, provider runtime contracts | [`docs/providers/runtime-contracts.md`](docs/providers/runtime-contracts.md) |
 | Conversations, provider sessions, steering and queueing | [`MULTI.md`](MULTI.md) |

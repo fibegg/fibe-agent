@@ -31,12 +31,6 @@ describe('ConfigService', () => {
     envBackup.FIBE_OCR_CONVERSION_MAX_OUTPUT_BYTES =
       process.env.FIBE_OCR_CONVERSION_MAX_OUTPUT_BYTES;
     envBackup.CLAUDE_EFFORT = process.env.CLAUDE_EFFORT;
-    envBackup.GEMMA_ROUTER_ENABLED = process.env.GEMMA_ROUTER_ENABLED;
-    envBackup.OLLAMA_URL = process.env.OLLAMA_URL;
-    envBackup.GEMMA_MODEL = process.env.GEMMA_MODEL;
-    envBackup.GEMMA_CONFIDENCE_THRESHOLD =
-      process.env.GEMMA_CONFIDENCE_THRESHOLD;
-    envBackup.GEMMA_TIMEOUT_MS = process.env.GEMMA_TIMEOUT_MS;
     // Removed names may be inherited from an older control plane's CI env;
     // ConfigService rejects them at construction, so isolate every test.
     for (const removed of Object.keys(REMOVED_FIBE_ENV)) {
@@ -50,11 +44,6 @@ describe('ConfigService', () => {
     delete process.env.FIBE_OCR_CONVERSION_MAX_BYTES;
     delete process.env.FIBE_OCR_CONVERSION_MAX_OUTPUT_BYTES;
     delete process.env.CLAUDE_EFFORT;
-    delete process.env.GEMMA_ROUTER_ENABLED;
-    delete process.env.OLLAMA_URL;
-    delete process.env.GEMMA_MODEL;
-    delete process.env.GEMMA_CONFIDENCE_THRESHOLD;
-    delete process.env.GEMMA_TIMEOUT_MS;
   });
 
   afterEach(() => {
@@ -448,37 +437,5 @@ describe('ConfigService', () => {
     expect(withSettings({ syscheckEnabled: true }).isSyscheckEnabled()).toBe(
       true,
     );
-  });
-
-  test('returns Gemma router settings from fibe settings with bounds applied', () => {
-    const config = withSettings({
-      gemmaRouterEnabled: true,
-      ollamaUrl: 'http://ollama:11434',
-      gemmaModel: 'gemma3:12b',
-      gemmaConfidenceThreshold: 1.5,
-      gemmaTimeoutMs: 250,
-    });
-
-    expect(config.isGemmaRouterEnabled()).toBe(true);
-    expect(config.getGemmaUrl()).toBe('http://ollama:11434');
-    expect(config.getGemmaModel()).toBe('gemma3:12b');
-    expect(config.getGemmaConfidenceThreshold()).toBe(1);
-    expect(config.getGemmaTimeoutMs()).toBe(500);
-  });
-
-  test('returns Gemma router env fallbacks when settings are absent', () => {
-    process.env.GEMMA_ROUTER_ENABLED = 'true';
-    process.env.OLLAMA_URL = 'http://env-ollama:11434';
-    process.env.GEMMA_MODEL = 'env-gemma';
-    process.env.GEMMA_CONFIDENCE_THRESHOLD = '0.45';
-    process.env.GEMMA_TIMEOUT_MS = '1500';
-
-    const config = new ConfigService();
-
-    expect(config.isGemmaRouterEnabled()).toBe(true);
-    expect(config.getGemmaUrl()).toBe('http://env-ollama:11434');
-    expect(config.getGemmaModel()).toBe('env-gemma');
-    expect(config.getGemmaConfidenceThreshold()).toBe(0.45);
-    expect(config.getGemmaTimeoutMs()).toBe(1500);
   });
 });

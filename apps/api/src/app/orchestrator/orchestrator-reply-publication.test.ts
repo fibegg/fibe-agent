@@ -18,7 +18,6 @@ function startRuntime(dir: string) {
     getEncryptionKey: () => undefined,
     getDefaultModel: () => 'test-model',
     getSystemPrompt: () => '',
-    isGemmaRouterEnabled: () => false,
   } as never;
   const conversations = new ConversationManagerService(config);
   const { messageStore, activityStore } = conversations.get('default')!;
@@ -37,7 +36,7 @@ function startRuntime(dir: string) {
     {} as never,
     { syncMessages: () => undefined, syncActivity: () => undefined } as never,
     { injectModeHint: (text: string) => text, buildFullPrompt: async (text: string) => text } as never,
-    {} as never, {} as never, mode, {} as never, conversations,
+    mode, {} as never, conversations,
   );
   const context = sessions.create('default');
   return {

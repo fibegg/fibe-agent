@@ -21,7 +21,7 @@ export async function smokeReleaseImage(image, platform, cliVersion, provider, c
     await chmod(path.join(fixture, 'default'), 0o777);
     await writeFile(path.join(fixture, 'fibe.yml'), [
       `agentPassword: ${password}`, `agentProvider: ${JSON.stringify(provider)}`, `dataDir: ${dataDir}`, `cliVersion: '${cliVersion}'`,
-      'gemmaRouterEnabled: false', 'fibeSyncEnabled: false', '',
+      'fibeSyncEnabled: false', '',
     ].join('\n'));
     await writeFile(path.join(fixture, 'default', 'messages.json'), JSON.stringify([
       { id: 'legacy-fixture', role: 'assistant', body: legacyBody, created_at: '2020-01-01T00:00:00.000Z' },

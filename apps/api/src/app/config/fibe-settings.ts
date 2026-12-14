@@ -52,12 +52,6 @@ export interface FibeSettings {
   mcpConfigJson?: string;
   askUserTimeoutMs?: number;
 
-  gemmaRouterEnabled?: boolean;
-  ollamaUrl?: string;
-  gemmaModel?: string;
-  gemmaConfidenceThreshold?: number;
-  gemmaTimeoutMs?: number;
-
   /** Maximum simultaneous chat websocket connections before the oldest is evicted. */
   websocketMaxConnections?: number | string;
   /** Maximum source image size, in bytes, converted to PNG before OCR. */
@@ -223,15 +217,6 @@ function promoteToEnv(s: FibeSettings): string[] {
     set('MCP_CONFIG_JSON', JSON.stringify(s.mcpConfig));
   if (s.askUserTimeoutMs !== undefined)
     set('ASK_USER_TIMEOUT_MS', String(s.askUserTimeoutMs));
-
-  if (s.gemmaRouterEnabled !== undefined)
-    set('GEMMA_ROUTER_ENABLED', bool(s.gemmaRouterEnabled));
-  set('OLLAMA_URL', s.ollamaUrl);
-  set('GEMMA_MODEL', s.gemmaModel);
-  if (s.gemmaConfidenceThreshold !== undefined)
-    set('GEMMA_CONFIDENCE_THRESHOLD', String(s.gemmaConfidenceThreshold));
-  if (s.gemmaTimeoutMs !== undefined)
-    set('GEMMA_TIMEOUT_MS', String(s.gemmaTimeoutMs));
 
   if (s.websocketMaxConnections !== undefined)
     set('WEBSOCKET_MAX_CONNECTIONS', String(s.websocketMaxConnections));

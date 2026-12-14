@@ -228,41 +228,4 @@ export class ConfigService {
       DEFAULT_OCR_CONVERSION_MAX_OUTPUT_BYTES
     );
   }
-
-  isGemmaRouterEnabled(): boolean {
-    return (
-      this.settings.gemmaRouterEnabled === true ||
-      process.env.GEMMA_ROUTER_ENABLED === 'true'
-    );
-  }
-
-  getGemmaUrl(): string {
-    return (
-      this.settings.ollamaUrl?.trim() ||
-      process.env.OLLAMA_URL?.trim() ||
-      'http://localhost:11434'
-    );
-  }
-
-  getGemmaModel(): string {
-    return (
-      this.settings.gemmaModel?.trim() ||
-      process.env.GEMMA_MODEL?.trim() ||
-      'gemma3:4b'
-    );
-  }
-
-  getGemmaConfidenceThreshold(): number {
-    const val =
-      this.settings.gemmaConfidenceThreshold ??
-      parseFloat(process.env.GEMMA_CONFIDENCE_THRESHOLD ?? '');
-    return isNaN(val) ? 0.8 : Math.max(0, Math.min(1, val));
-  }
-
-  getGemmaTimeoutMs(): number {
-    const val =
-      this.settings.gemmaTimeoutMs ??
-      parseInt(process.env.GEMMA_TIMEOUT_MS ?? '', 10);
-    return isNaN(val) ? 30000 : Math.max(500, val);
-  }
 }

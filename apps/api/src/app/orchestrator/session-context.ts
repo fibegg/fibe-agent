@@ -74,7 +74,6 @@ export class SessionContext {
   /** True while an in-flight turn is being deliberately interrupted for steer/restart. */
   pendingSteerRestart = false;
   destroyed = false;
-  cliAbort?: AbortController;
 
   /** Cached system-prompt file contents (same for all sessions, but cheaply replicated). */
   cachedSystemPromptFromFile: string | null = null;
@@ -100,7 +99,6 @@ export class SessionContext {
   /** Tear down the session: complete the outbound stream and interrupt any in-flight agent. */
   destroy(): void {
     this.destroyed = true;
-    this.cliAbort?.abort();
     try {
       this.strategy.interruptAgent?.();
     } catch {

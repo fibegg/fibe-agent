@@ -197,10 +197,6 @@ describe('API e2e', () => {
       },
     });
     expect(promoted.ASK_USER_TIMEOUT_MS).toBe('3456');
-    expect(promoted.GEMMA_ROUTER_ENABLED).toBe('true');
-    expect(promoted.GEMMA_MODEL).toBe('gemma-e2e');
-    expect(promoted.GEMMA_CONFIDENCE_THRESHOLD).toBe('0.42');
-    expect(promoted.GEMMA_TIMEOUT_MS).toBe('1234');
     expect(promoted.LOCK_CHAT_MODEL).toBe('true');
     expect(promoted.CORS_ORIGINS).toBe('http://localhost:3100,http://example.test');
   });
