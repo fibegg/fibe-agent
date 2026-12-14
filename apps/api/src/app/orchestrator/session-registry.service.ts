@@ -20,6 +20,7 @@ export interface ConversationLiveState {
     messageId?: string;
     text: string;
     policy: 'queue' | 'steer';
+    canSteer?: boolean;
     attachmentFilenames?: string[];
     imageUrls?: string[];
     createdAt?: string;
@@ -145,6 +146,11 @@ export class SessionRegistryService {
         currentActivityId: processing.currentActivityId,
         queuedTurns: processing.queuedTurns.length,
         queue: processing.queuedTurns.map((turn) => ({
+          ...(turn.policy === 'queue' && turn.text.trim() && !turn.responseFormat &&
+              !processing.activeResponseFormat && processing.strategy.supportsImmediateSteer?.() &&
+              (processing.strategy.supportsSteerContent ||
+                !(turn.imageUrls.length || turn.attachmentFilenames?.length || turn.audioFilename))
+            ? { canSteer: true } : {}),
           id: turn.id,
           messageId: turn.messageId,
           text: turn.displayText ?? turn.text,

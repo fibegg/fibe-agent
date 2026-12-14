@@ -246,6 +246,11 @@ An unchanged `stream_end` event followed by an unchanged live snapshot of retain
 
 ## Recoverable prompts
 
+Live and streamed queue entries can include `canSteer: true` for eligible
+immediate steering attempts. A successful explicit removal can include
+`removedMessageId` on `queue_updated`. Both fields are optional. Clients
+should keep history rows when a queued entry simply begins execution.
+
 Clients may remove a card on `prompt_closed` by `promptId` after an answer on
 any client or expiry. It uses the original scope. The optional
 `conversations_updated` event invalidates the conversation list, which can

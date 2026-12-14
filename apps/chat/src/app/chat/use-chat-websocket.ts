@@ -176,6 +176,22 @@ export function useChatWebSocket(
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
+    // Both live reads and socket updates carry the complete queue. A delayed
+    // live read must never undo a newer edit, removal or drain.
+    let queueRevision = -1;
+    let queueStream: string | undefined;
+    const acceptQueue = (data: ServerMessage, snapshot = false) => {
+      if (!Array.isArray(data.queue)) return;
+      if (data.conversationId && data.conversationId !== conversationId) return;
+      if (snapshot && queueStream && queueStream !== data.streamId) return;
+      if (queueStream === data.streamId && (data.revision ?? -1) < queueRevision) return;
+      queueRevision = data.revision ?? -1;
+      queueStream = data.streamId;
+      onMessageRef.current?.({
+        type: WS_EVENT.QUEUE_UPDATED, conversationId, queue: data.queue,
+        removedMessageId: data.removedMessageId,
+      });
+    };
     let promptSnapshot = 0;
     let loadingPrompts = false;
     const refreshPrompts = async () => {
@@ -184,8 +200,10 @@ export function useChatWebSocket(
       try {
         const res = await apiRequest(`/api/conversations/${encodeURIComponent(conversationId)}/live`);
         if (!res.ok) return;
-        const snapshot = await res.json() as Pick<ServerMessage, 'pendingPrompts'>;
-        if (wsRef.current !== ws || request !== promptSnapshot || !Array.isArray(snapshot.pendingPrompts)) return;
+        const snapshot = await res.json() as ServerMessage;
+        if (wsRef.current !== ws || request !== promptSnapshot) return;
+        acceptQueue(snapshot, true);
+        if (!Array.isArray(snapshot.pendingPrompts)) return;
         onLocalToolEventRef.current?.({ type: 'pending_prompts_snapshot', pendingPrompts: snapshot.pendingPrompts });
       } catch { /* A later reconnect can recover pending prompts. */ }
       finally {
@@ -224,6 +242,7 @@ export function useChatWebSocket(
     };
 
     const handlers: Record<string, (d: ServerMessage) => void> = {
+      [WS_EVENT.QUEUE_UPDATED]: (d) => acceptQueue(d),
       auth_status: (d) => {
         if (d.status === 'authenticated') {
           setErrorMessage(null);

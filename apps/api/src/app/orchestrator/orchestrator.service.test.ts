@@ -2083,11 +2083,15 @@ describe('OrchestratorService', () => {
     const queued = sessionRegistry.liveConversationState('default');
     expect(queued.revision).toBeGreaterThan(before.revision);
     expect(queued.queue).toHaveLength(1);
+    expect(queued.queue[0].canSteer).toBeUndefined();
+    ctx.strategy.supportsImmediateSteer = () => true;
+    expect(sessionRegistry.liveConversationState('default').queue[0].canSteer).toBe(true);
     await orch.removeQueuedTurnFromApi('default', queued.queue[0].id!);
     const removed = sessionRegistry.liveConversationState('default');
     expect(removed.revision).toBeGreaterThan(queued.revision);
     expect(removed.queue).toEqual([]);
     expect(events.filter(e => e.type === 'queue_updated').at(-1)?.data.revision).toBe(removed.revision);
+    expect(events.at(-1)?.data.removedMessageId).toBe(queued.queue[0].messageId);
   });
 
   test('caller identity replays response loss without repeating a message or provider turn', async () => {

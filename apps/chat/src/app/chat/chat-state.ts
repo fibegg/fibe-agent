@@ -93,8 +93,22 @@ export function isRetryableError(errorMessage: string | null): boolean {
   return !!errorMessage && !ERROR_MESSAGES_NO_RETRY.has(errorMessage);
 }
 
+export interface QueuedMessage {
+  id: string;
+  messageId?: string;
+  text: string;
+  policy: 'queue' | 'steer';
+  canSteer?: boolean;
+  imageUrls?: string[];
+  attachmentFilenames?: string[];
+}
+
 export interface ServerMessage {
   type: string;
+  queue?: QueuedMessage[];
+  removedMessageId?: string;
+  streamId?: string;
+  revision?: number;
   status?: string;
   isProcessing?: boolean;
   url?: string;

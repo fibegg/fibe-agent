@@ -415,6 +415,15 @@ defers legacy runtimes with an explicit error instead of sending an unsafe retry
 
 ## Attachment sends, prompts and stream recovery
 
+Chat displays the queue above the composer in writable conversations. It
+uses the stable queue entry `id` to edit text (`PATCH` with `{ text }`), remove
+an entry (`DELETE`), or reorder entries (`POST` to `queue/reorder` with
+`{ turnIds }`). Optional `canSteer: true` on an eligible queued entry enables
+an attempt to steer the running turn (`PATCH` with `{ policy: "steer" }`).
+If the provider queues the request, it remains visible in the queue.
+On explicit removal, `queue_updated.removedMessageId` identifies the deleted
+history row. Ordinary drains preserve the history row.
+
 The exact mobile request/response/event contract is [contracts/mobile-client.md](../contracts/mobile-client.md).
 
 REST sends permit omitted/blank `text` when `images` or `attachmentFilenames` name existing uploads in the target conversation, or `images` contains image data URLs. Entirely empty messages remain 400; unknown upload identities on attachment-only sends return 400 `Uploaded file not found`. Existing text-bearing sends keep their upload validation/acceptance behavior. Image-only REST sends also accept image data URLs. Upload success does not imply that the provider can interpret that format. Limits remain 20 MiB per file; web composer limits remain five images plus five documents.

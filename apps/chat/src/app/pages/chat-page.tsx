@@ -58,7 +58,8 @@ import type { FileTab } from '../file-explorer/file-explorer-tabs';
 import { ChatLeftPanel } from './chat-left-panel';
 import { ChatRightPanel } from './chat-right-panel';
 import { CHAT_STATES, getChatInputPlaceholderWithT } from '../chat/chat-state';
-import type { ServerMessage } from '../chat/chat-state';
+import type { QueuedMessage, ServerMessage } from '../chat/chat-state';
+import { MessageQueue, reconcileQueue } from '../chat/message-queue';
 import { apiRequest, isAuthenticated, isChatModelLocked } from '../api-url';
 import { consumeGreeting } from '../postmessage-greeting';
 import { isStandaloneMode } from '../embed-config';
@@ -607,8 +608,15 @@ export function ChatPage() {
     }
   }, [authenticated, navigate]);
 
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const handleMessage = useCallback(
     (data: ServerMessage) => {
+      if (data.type === 'queue_updated' && data.queue) {
+        const queue = data.queue;
+        setQueuedMessages(queue);
+        setMessages(prev => reconcileQueue(prev, queue, data.removedMessageId));
+        return;
+      }
       if (data.type === 'conversations_updated') void refreshConversations();
       if (data.type === 'message' && data.role && data.body !== undefined) {
         const payload = data as {
@@ -865,6 +873,7 @@ export function ChatPage() {
     resetActivityState();
     setLastSentMessage(null);
     setLocalToolItems([]);
+    setQueuedMessages([]);
   }, [activeConversationId, resetActivityState]);
 
   const handleConversationSelect = useCallback(
@@ -1741,6 +1750,9 @@ export function ChatPage() {
           </div>
         )}
       </div>
+      {!viewingFile && !servicePreviewOpen && !activeConversationReadonly && queuedMessages.length > 0 && (
+        <MessageQueue key={activeConversationId} conversationId={activeConversationId} queue={queuedMessages} />
+      )}
       {!viewingFile && !servicePreviewOpen && !activeConversationReadonly && (
         <ChatInputArea
           state={state}

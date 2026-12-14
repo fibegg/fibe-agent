@@ -805,6 +805,10 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
 
   readonly supportsSteerContent = true;
 
+  supportsImmediateSteer(): boolean {
+    return useAppServerTransport();
+  }
+
   override async steerAgent(message: string, queueFallback = true, reportUnknown = false): Promise<SteerAgentResult> {
     const trimmed = message.trim();
     if (!trimmed) return 'queued';

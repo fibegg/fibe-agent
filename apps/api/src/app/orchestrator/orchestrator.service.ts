@@ -939,7 +939,7 @@ export class OrchestratorService implements OnModuleInit {
         messageStore.removeById(removed.messageId);
       }
       ctx.queuedTurns = ctx.queuedTurns.filter(turn => turn !== removed);
-      this.emitQueueUpdate(ctx);
+      this.emitQueueUpdate(ctx, removed.messageId);
       return { removed: true, conversationId: ctx.conversationId, queueCount: ctx.queuedTurns.length, messageId: removed.messageId };
     } finally {
       this.queueOperations.delete(removed);
@@ -2000,9 +2000,12 @@ export class OrchestratorService implements OnModuleInit {
     }
   }
 
-  private emitQueueUpdate(ctx: SessionContext): void {
+  private emitQueueUpdate(ctx: SessionContext, removedMessageId?: string): void {
     const live = this.sessionRegistry.liveConversationState(ctx.conversationId);
-    this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.QUEUE_UPDATED, { queue: live.queue, queuedTurns: live.queuedTurns });
+    this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.QUEUE_UPDATED, {
+      queue: live.queue, queuedTurns: live.queuedTurns,
+      ...(removedMessageId ? { removedMessageId } : {}),
+    });
   }
 
   private scheduleQueueDrain(ctx: SessionContext): void {

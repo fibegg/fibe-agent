@@ -30,6 +30,34 @@ describe('useChatWebSocket', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps the newest scoped queue when a live snapshot arrives late', async () => {
+    const socket: { onopen?: () => void; onmessage?: (event: MessageEvent) => void } = {};
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      set onopen(handler: () => void) { socket.onopen = handler; }
+      set onmessage(handler: (event: MessageEvent) => void) { socket.onmessage = handler; }
+    });
+    const update = vi.fn();
+    const wrapper = ({ children }: { children: React.ReactNode }) => <MemoryRouter>{children}</MemoryRouter>;
+    renderHook(() => useChatWebSocket(update), { wrapper });
+    vi.mocked(apiRequest).mockResolvedValueOnce(Response.json({ streamId: 's', revision: 1, queue: [] }));
+    const send = (conversationId: string, revision: number) => socket.onmessage?.(
+      new MessageEvent('message', { data: JSON.stringify({ type: 'queue_updated', conversationId,
+        streamId: 's', revision, queue: [{ id: 'turn', text: 'revision ' + revision }] }) }),
+    );
+    await act(async () => {
+      socket.onopen?.();
+      send('default', 3);
+      send('default', 2);
+      send('other', 4);
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ queue: [{ id: 'turn', text: 'revision 3' }] }));
+  });
+
   it('refreshes pending prompts on a stale_prompt 409 without aborting the stream', async () => {
     const socket: { onmessage?: (event: MessageEvent) => void } = {};
     vi.stubGlobal('WebSocket', class {

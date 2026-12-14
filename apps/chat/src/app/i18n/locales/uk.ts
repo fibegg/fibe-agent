@@ -2,6 +2,15 @@ import type { TranslationKey } from './en';
 
 export const uk: Record<TranslationKey, string> = {
   'chat.waitingForInput': 'Очікує на вашу відповідь',
+  'queue.title': 'У черзі ({count})',
+  'queue.edit': 'Редагувати повідомлення',
+  'queue.save': 'Зберегти зміни',
+  'queue.up': 'Перемістити вище',
+  'queue.down': 'Перемістити нижче',
+  'queue.remove': 'Вилучити з черги',
+  'queue.steer': 'Спрямувати поточне виконання',
+  'queue.attachment': 'Вкладення',
+  'queue.error': 'Не вдалося оновити чергу. Перевірте останні повідомлення й повторіть спробу.',
   'usage.title': 'Використання провайдера',
   'usage.refresh': 'Оновити дані про використання',
   'usage.status.healthy': 'Доступно',
