@@ -144,6 +144,30 @@ describe('JsonLineRpcProcess', () => {
     expect(written.params).toEqual({ val: 1 });
   });
 
+  test('server requests receive exactly one reply without consuming client request IDs', async () => {
+    const rpc = new JsonLineRpcProcess('echo', [], {
+      handleRequest(method, params) {
+        if (method === 'echo') return params;
+        if (method === 'fail') throw new Error('private');
+        return undefined;
+      },
+    });
+    const notify = vi.fn();
+    rpc.onNotification(notify);
+    const pending = rpc.request('client');
+    pushLine(fakeProc, JSON.stringify({ id: 1, method: 'echo', params: { ok: true } }));
+    pushLine(fakeProc, JSON.stringify({ id: 'server', method: 'unknown' }));
+    pushLine(fakeProc, JSON.stringify({ id: 0, method: 'fail' }));
+    pushLine(fakeProc, JSON.stringify({ id: 1, result: 'done' }));
+    await expect(pending).resolves.toBe('done');
+    expect(notify).not.toHaveBeenCalled();
+    expect(fakeProc.stdin.write.mock.calls.slice(1).map(([line]) => JSON.parse(String(line)))).toEqual([
+      { id: 1, result: { ok: true } },
+      { id: 'server', error: { code: -32601, message: 'Method not found' } },
+      { id: 0, error: { code: -32603, message: 'Internal error' } },
+    ]);
+  });
+
   test('onNotification() fires for server-push notifications', () => {
     const rpc = new JsonLineRpcProcess('echo', []);
     rpc.notify('start'); // trigger start()

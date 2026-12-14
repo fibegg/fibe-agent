@@ -1102,6 +1102,18 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
         cwd: usageOnly ? undefined : this.getWorkingDir(),
         logger: usageOnly ? undefined : this.logger,
         requestTimeoutMs: CODEX_APP_SERVER_REQUEST_TIMEOUT_MS,
+        // Headless sessions have no native input channel. Report skipped
+        // input explicitly without fabricating a user's answer or consent.
+        handleRequest(method) {
+          switch (method) {
+            case 'item/tool/requestUserInput':
+              return { answers: {} };
+            case 'mcpServer/elicitation/request':
+              return { action: 'cancel', content: null, _meta: null };
+            default:
+              return undefined;
+          }
+        },
       },
     );
   }

@@ -151,6 +151,15 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);
   record(msg);
 
+  if (msg.id === 'input' && msg.result) {
+    console.log(JSON.stringify({ id: 'form', method: 'mcpServer/elicitation/request', params: {} }));
+    return;
+  }
+  if (msg.id === 'form' && msg.result) {
+    completeTurn(threadId);
+    return;
+  }
+
   if (msg.method === 'initialize') {
     respond(msg.id, {
       userAgent: 'fake-codex-app-server',
@@ -223,7 +232,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       delta: message,
     });
     notify('item/completed', { threadId: msg.params.threadId, turnId, item: { id: 'assistant-1', type: 'agentMessage', phase: 'final_answer', text: message } });
-    if (process.env.CODEX_FAKE_MODE !== 'complete-on-steer') {
+    if (process.env.CODEX_FAKE_MODE === 'interactive') {
+      console.log(JSON.stringify({ id: 'input', method: 'item/tool/requestUserInput', params: {} }));
+    } else if (process.env.CODEX_FAKE_MODE !== 'complete-on-steer') {
       setTimeout(() => completeTurn(msg.params.threadId), delay);
     }
     return;
@@ -1447,6 +1458,23 @@ describe('OpenaiCodexStrategy', () => {
       ]);
     },
   );
+
+  test('headless Codex completes a turn that waits on user input and elicitation', async () => {
+    process.env.CODEX_AGENT_TRANSPORT = 'app-server';
+    const fake = join(TEST_HOME, 'fake-codex-app-server');
+    const requests = join(TEST_HOME, 'requests.jsonl');
+    writeFakeCodexAppServer(fake);
+    process.env.CODEX_BIN = fake;
+    process.env.CODEX_FAKE_REQUESTS_PATH = requests;
+    process.env.CODEX_FAKE_MODE = 'interactive';
+    const strategy = new OpenaiCodexStrategy(false, { getConversationDataDir: () => join(TEST_HOME, 'interactive'), getEncryptionKey: () => undefined });
+    await strategy.executePromptStreaming('hello', 'gpt-5.4', () => {});
+    expect(readJsonl(requests)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: 'thread/start', params: expect.objectContaining({ approvalPolicy: 'never', sandbox: 'danger-full-access' }) }),
+      { id: 'input', result: { answers: {} } },
+      { id: 'form', result: { action: 'cancel', content: null, _meta: null } },
+    ]));
+  });
 
   test('Codex app-server forwards outputSchema and parses the completed answer', async () => {
     process.env.CODEX_AGENT_TRANSPORT = 'app-server';

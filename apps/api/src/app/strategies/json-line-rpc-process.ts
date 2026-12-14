@@ -42,6 +42,8 @@ export class JsonLineRpcProcess {
     private readonly options: SpawnOptionsWithoutStdio & {
       logger?: Logger;
       requestTimeoutMs?: number;
+      /** Return undefined for unsupported server requests. */
+      handleRequest?: (method: string, params: unknown) => unknown;
     } = {},
   ) {}
 
@@ -106,8 +108,9 @@ export class JsonLineRpcProcess {
       return;
     }
 
+    const { handleRequest: _handler, ...spawnOptions } = this.options;
     this.proc = spawn(this.command, this.args, {
-      ...this.options,
+      ...spawnOptions,
       shell: false,
       stdio: 'pipe',
     });
@@ -151,6 +154,14 @@ export class JsonLineRpcProcess {
       return;
     }
 
+    if (!parsed || typeof parsed !== 'object') return;
+    // Both sides allocate IDs independently. A server request can have the
+    // same ID as an outstanding client request.
+    if (parsed.id !== undefined && typeof parsed.method === 'string') {
+      this.reply(parsed.id, parsed.method, parsed.params);
+      return;
+    }
+
     if (parsed.id !== undefined && (Object.prototype.hasOwnProperty.call(parsed, 'result') || Object.prototype.hasOwnProperty.call(parsed, 'error'))) {
       const pending = this.pending.get(parsed.id);
       if (!pending) return;
@@ -167,6 +178,20 @@ export class JsonLineRpcProcess {
     if (parsed.method) {
       for (const handler of this.notificationHandlers) handler(parsed);
     }
+  }
+
+  private reply(id: JsonLineRpcId, method: string, params: unknown): void {
+    if (this.closed || !this.proc?.stdin?.writable) return;
+    let response: JsonLineRpcMessage;
+    try {
+      const result = this.options.handleRequest?.(method, params);
+      response = result === undefined
+        ? { id, error: { code: -32601, message: 'Method not found' } }
+        : { id, result };
+    } catch {
+      response = { id, error: { code: -32603, message: 'Internal error' } };
+    }
+    this.writeMessage({ ...response });
   }
 
   private rejectAll(error: Error): void {

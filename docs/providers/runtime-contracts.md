@@ -83,6 +83,12 @@ account-dependent; the maintained Rails fallback lists `gpt-6.1-sol`,
 administrator configuration retain precedence.
 
 The example pins CLI 0.159.3 and uses root-level `model` in `config.toml`.
+The headless client keeps `approvalPolicy: "never"` and full access. It answers
+native user-input requests with an empty answer map and cancels native MCP
+elicitation. Unsupported server requests receive a JSON-RPC method-not-found
+error immediately. The separate Fibe Chat question and confirmation tools
+continue to accept replies from connected clients.
+
 Effort is passed through the app-server contract, including `max` and `ultra`.
 The installed unauthenticated app-server catalog and generated schema were
 checked separately from the deterministic streaming, model pagination and
