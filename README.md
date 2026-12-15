@@ -16,15 +16,15 @@
 </p>
 
 <p align="center">
-  <a href="https://whats.fibe.gg">What's Fibe</a> ·
-  <a href="https://whats.fibe.gg/cloud-agents/">24/7 Cloud Agents</a> ·
-  <a href="https://whats.fibe.gg/security/">Security &amp; Isolation</a> ·
-  <a href="https://whats.fibe.gg/early-access/">Early Access</a>
+  <a href="https://fibe.gg">What's Fibe</a> ·
+  <a href="https://fibe.gg/cloud-agents/">24/7 Cloud Agents</a> ·
+  <a href="https://fibe.gg/security/">Security &amp; Isolation</a> ·
+  <a href="https://fibe.gg/early-access/">Early Access</a>
 </p>
 
 ---
 
-**Fibe Agent** is the open-source container runtime behind every Agent in [Fibe](https://whats.fibe.gg) — a strictly self-hosted platform where Docker Compose Playgrounds and always-on 24/7 Cloud Agents run on your own Linux hardware and your own AI subscriptions or local models.
+**Fibe Agent** is the open-source container runtime behind every Agent in [Fibe](https://fibe.gg) — a strictly self-hosted platform where Docker Compose Playgrounds and always-on 24/7 Cloud Agents run on your own Linux hardware and your own AI subscriptions or local models.
 
 It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs Gemini, Antigravity, Claude Code, OpenAI Codex, Cursor, OpenCode (including local Ollama/vLLM models), or a mock provider over a streaming WebSocket. The client includes chat, a **CodeMirror 6 editor**, an **xterm.js terminal**, activity history, file editing, voice input, attachments, `@` file references, OAuth, Light/Dark themes, and iframe support.
 

@@ -103,7 +103,7 @@ describe('parseYaml', () => {
       '        - serve',
       '      env:',
       '        FIBE_API_KEY: test-key',
-      '        FIBE_DOMAIN: https://fibe.gg',
+      '        FIBE_DOMAIN: https://app.fibe.gg',
       '    docker:',
       '      command: uvx',
       '      args:',
@@ -119,7 +119,7 @@ describe('parseYaml', () => {
     expect(fibe.args).toEqual(['mcp', 'serve']);
     const env = fibe.env as Record<string, string>;
     expect(env.FIBE_API_KEY).toBe('test-key');
-    expect(env.FIBE_DOMAIN).toBe('https://fibe.gg');
+    expect(env.FIBE_DOMAIN).toBe('https://app.fibe.gg');
     const docker = servers.docker as Record<string, unknown>;
     expect(docker.command).toBe('uvx');
     expect(docker.args).toEqual(['mcp-server-docker']);

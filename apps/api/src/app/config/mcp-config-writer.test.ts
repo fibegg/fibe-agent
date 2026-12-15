@@ -44,7 +44,7 @@ describe('writeMcpConfig', () => {
     process.env.MCP_CONFIG_JSON = JSON.stringify({
       mcpServers: {
         fibe: {
-          serverUrl: 'https://fibe.gg',
+          serverUrl: 'https://app.fibe.gg',
           authHeader: 'Bearer test123',
         },
       },
@@ -62,7 +62,7 @@ describe('writeMcpConfig', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             authHeader: 'Bearer fibe_test_key123',
           },
         },
@@ -77,7 +77,7 @@ describe('writeMcpConfig', () => {
       expect(config.mcpServers['fibe']).toEqual({
         command: 'mcp-remote-wrapper',
         args: [
-          'https://fibe.gg',
+          'https://app.fibe.gg',
           '--header',
           'Authorization:Bearer fibe_test_key123',
         ],
@@ -104,7 +104,7 @@ describe('writeMcpConfig', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             authHeader: 'Bearer fibe_test_key123',
           },
           Sentry: {
@@ -141,7 +141,7 @@ describe('writeMcpConfig', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             authHeader: 'Bearer key',
           },
           docker: {
@@ -259,7 +259,7 @@ describe('writeMcpConfig', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             authHeader: 'Bearer fibe_test_key456',
           },
         },
@@ -274,7 +274,7 @@ describe('writeMcpConfig', () => {
       expect(config.mcpServers['fibe']).toEqual({
         command: 'mcp-remote-wrapper',
         args: [
-          'https://fibe.gg',
+          'https://app.fibe.gg',
           '--header',
           'Authorization:Bearer fibe_test_key456',
         ],
@@ -347,7 +347,7 @@ describe('writeMcpConfig', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             authHeader: 'Bearer fibe_test_key789',
           },
         },
@@ -360,14 +360,14 @@ describe('writeMcpConfig', () => {
       expect(existsSync(configPath)).toBe(true);
       const content = readFileSync(configPath, 'utf8');
       expect(content).toContain('[mcp_servers."fibe"]');
-      expect(content).toContain('url = "https://fibe.gg"');
+      expect(content).toContain('url = "https://app.fibe.gg"');
     });
 
     it('writes bearer_token_env_var for remote servers when configured explicitly', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             bearerTokenEnvVar: 'FIBE_API_KEY',
           },
         },
@@ -386,7 +386,7 @@ describe('writeMcpConfig', () => {
       process.env.MCP_CONFIG_JSON = JSON.stringify({
         mcpServers: {
           fibe: {
-            serverUrl: 'https://fibe.gg',
+            serverUrl: 'https://app.fibe.gg',
             authHeader: 'Bearer ${env:FIBE_API_KEY}',
           },
         },
@@ -604,7 +604,7 @@ describe('writeMcpConfig', () => {
     it('handles legacy flat { serverUrl, authHeader } format', () => {
       process.env.AGENT_PROVIDER = 'gemini';
       process.env.MCP_CONFIG_JSON = JSON.stringify({
-        serverUrl: 'https://fibe.gg',
+        serverUrl: 'https://app.fibe.gg',
         authHeader: 'Bearer legacy_key',
       });
       writeMcpConfig();
@@ -614,7 +614,7 @@ describe('writeMcpConfig', () => {
       expect(config.mcpServers['fibe']).toEqual({
         command: 'mcp-remote-wrapper',
         args: [
-          'https://fibe.gg',
+          'https://app.fibe.gg',
           '--header',
           'Authorization:Bearer legacy_key',
         ],
@@ -633,7 +633,7 @@ describe('writeMcpConfig', () => {
     process.env.MCP_CONFIG_JSON = JSON.stringify({
       mcpServers: {
         fibe: {
-          serverUrl: 'https://fibe.gg',
+          serverUrl: 'https://app.fibe.gg',
           authHeader: 'Bearer test',
         },
       },

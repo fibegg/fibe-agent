@@ -262,8 +262,8 @@ describe('ConfigService', () => {
   });
 
   test('getFibeApiUrl derives https from FIBE_DOMAIN', () => {
-    process.env.FIBE_DOMAIN = 'fibe.gg';
-    expect(new ConfigService().getFibeApiUrl()).toBe('https://fibe.gg');
+    process.env.FIBE_DOMAIN = 'app.fibe.gg';
+    expect(new ConfigService().getFibeApiUrl()).toBe('https://app.fibe.gg');
   });
 
   test('getFibeApiUrl derives http for .test domains', () => {
