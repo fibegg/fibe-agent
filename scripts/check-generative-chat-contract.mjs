@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ios = process.argv[2];
-if (!ios) throw new Error('Usage: node scripts/check-generative-chat-contract.mjs /path/to/fibe-ios');
+if (!ios) throw new Error('Usage: node scripts/check-generative-chat-contract.mjs /path/to/fibe-agents-apple');
 const contract = fileURLToPath(new URL('../contracts/generative-chat/', import.meta.url));
 for (const [source, bundled] of [
   ['schema.json', 'generative-chat-schema.json'],

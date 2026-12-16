@@ -1,6 +1,6 @@
 # Mobile generative chat
 
-fibe-ios sends a display-only response format with each chat message when the
+fibe-agents-apple sends a display-only response format with each chat message when the
 runtime-config `structuredOutput` capability is present. The schema goes
 through the existing `responseFormat` admission and provider path unchanged;
 the final object is stored as is in `structuredOutput`. No second inference,
@@ -36,12 +36,12 @@ a version 2 answer as unsupported and show its `text`.
 The examples are synthetic fixture data, not an actual Playground inventory.
 `example-v2.json` uses every version 2 component.
 
-Keep the files identical to `fibe-ios/Fibe/GenerativeChat/Resources/`
+Keep the files identical to `fibe-agents-apple/Fibe/GenerativeChat/Resources/`
 (`generative-chat-*.json`, version 2 as `generative-chat-v2-*.json`). Check
 both selected checkouts with:
 
 ```sh
-node scripts/check-generative-chat-contract.mjs /path/to/fibe-ios
+node scripts/check-generative-chat-contract.mjs /path/to/fibe-agents-apple
 ```
 
 Missing capability information preserves ordinary chat on older agents. No
