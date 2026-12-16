@@ -184,9 +184,9 @@ RUN --mount=type=cache,target=/root/.npm \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/* && \
-    DEBIAN_FRONTEND=noninteractive npx -y playwright@1.64.0-alpha-1790635538000 install-deps chromium && \
+    DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.0-alpha-2026-12-10 install-deps chromium && \
     if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
-        DEBIAN_FRONTEND=noninteractive npx -y playwright@1.64.0-alpha-1790635538000 install chrome; \
+        DEBIAN_FRONTEND=noninteractive npx -y playwright@1.66.0-alpha-2026-12-10 install chrome; \
     else \
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium && \
         mkdir -p /opt/google/chrome && \
@@ -228,7 +228,7 @@ RUN git config --system --add safe.directory "*"
 
 # Keep bundled Chromium outside the Agent's /home/node volume.
 RUN --mount=type=cache,target=/root/.npm \
-    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.64.0-alpha-1790635538000 install chromium && \
+    PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright npx -y playwright@1.66.0-alpha-2026-12-10 install chromium && \
     chmod -R a+rX /usr/local/share/ms-playwright
 
 USER node
