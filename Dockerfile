@@ -3,7 +3,7 @@
 ARG FIBE_CANDIDATE_BUILD=0
 ARG FIBE_CLI_VERSION
 
-FROM docker:29.8.1-cli AS docker-tools
+FROM docker:29.10.1-cli AS docker-tools
 
 FROM node:24-slim AS cli-base
 

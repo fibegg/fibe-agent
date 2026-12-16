@@ -3,7 +3,7 @@
   "version": "0.1.3",
   "private": true,
   "dependencies": {
-    "@huggingface/transformers": "^4.0.1",
-    "@mlc-ai/web-llm": "^0.2.82"
+    "@huggingface/transformers": "^4.3.2",
+    "@mlc-ai/web-llm": "^0.2.89"
   }
 }
