@@ -3,12 +3,17 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const bundledPlaywrightEnv = { PLAYWRIGHT_BROWSERS_PATH: '/usr/local/share/ms-playwright' };
+// Chromium's zygote cannot fork a GPU child under QEMU user-mode emulation.
+// Launch child processes directly and keep the sandbox checks unchanged.
+const emulated = process.arch === 'arm64' && process.env.FIBE_SMOKE_EMULATED_ARM64 === '1';
+const browserArgs = emulated ? ['--no-zygote'] : [];
+const browserTimeout = emulated ? 180_000 : 60_000;
 
 function command(binary, args = ['--version']) {
   const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 30_000 });
@@ -37,7 +42,7 @@ async function mcp(binary, args = [], env = {}, exercise = async () => {}) {
   });
   function request(id, method, params) {
     return new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => { pending.delete(id); reject(new Error(`${binary} ${method} timed out: ${stderr}`)); }, 30_000);
+      const deadline = setTimeout(() => { pending.delete(id); reject(new Error(`${binary} ${method} timed out: ${stderr}`)); }, emulated && method === 'tools/call' ? browserTimeout : 30_000);
       pending.set(id, response => { clearTimeout(deadline); pending.delete(id); resolve(response); });
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })}\n`);
     });
@@ -87,7 +92,7 @@ process.env.PLAYWRIGHT_BROWSERS_PATH = bundledPlaywrightEnv.PLAYWRIGHT_BROWSERS_
 const { chromium } = createRequire('/usr/local/lib/fibe/default-mcp/package.json')('playwright');
 delete process.env.PLAYWRIGHT_BROWSERS_PATH;
 for (const options of [{}, { executablePath: process.env.CHROME_BIN }]) {
-  const browser = await chromium.launch({ ...options, headless: true, args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ ...options, headless: true, args: ['--no-sandbox', ...browserArgs], timeout: browserTimeout });
   try {
     const page = await browser.newPage();
     await page.setContent('<button onclick="this.textContent=\'clicked\'">Click</button>');
@@ -102,7 +107,7 @@ for (const options of [{}, { executablePath: process.env.CHROME_BIN }]) {
 const isPng = data => data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 const screenshots = mkdtempSync(path.join(tmpdir(), 'fibe-runtime-smoke-'));
 try {
-  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true, headless: true });
+  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true, headless: true, args: browserArgs, timeout: browserTimeout });
   try {
     const page = await browser.newPage();
     await page.setContent('<h1>fibe</h1>');
@@ -111,12 +116,18 @@ try {
   } finally { await browser.close(); }
   for (const binary of [process.env.CHROME_BIN, 'google-chrome']) {
     const file = path.join(screenshots, `${path.basename(binary)}.png`);
-    const result = spawnSync(binary, ['--headless=new', '--disable-gpu', `--screenshot=${file}`, 'about:blank'], { encoding: 'utf8', timeout: 60_000 });
+    const result = spawnSync(binary, ['--headless=new', '--disable-gpu', ...browserArgs, `--screenshot=${file}`, 'about:blank'], { encoding: 'utf8', timeout: browserTimeout });
     assert.equal(result.status, 0, `${binary} screenshot: ${result.error ?? result.stderr}`);
     assert.ok(isPng(readFileSync(file)), `${binary} screenshot is not a PNG`);
     console.log(`${binary}: headless screenshot without sandbox flags`);
   }
-  await mcp('playwright-mcp', ['--headless', '--output-dir', screenshots], bundledPlaywrightEnv, async request => {
+  const mcpArgs = ['--headless', '--output-dir', screenshots];
+  if (emulated) {
+    const config = path.join(screenshots, 'browser.json');
+    writeFileSync(config, JSON.stringify({ browser: { launchOptions: { args: browserArgs, timeout: browserTimeout } } }));
+    mcpArgs.push('--config', config);
+  }
+  await mcp('playwright-mcp', mcpArgs, bundledPlaywrightEnv, async request => {
     const shot = await request(3, 'tools/call', { name: 'browser_take_screenshot', arguments: {} });
     assert.ok(shot.result && !shot.result.isError, `playwright-mcp screenshot failed: ${JSON.stringify(shot)}`);
     console.log('playwright-mcp: screenshot with its default Chrome sandbox setting');

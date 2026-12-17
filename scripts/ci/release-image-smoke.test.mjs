@@ -37,6 +37,9 @@ for (const [job, provider] of [
       },
     };
     await smokeReleaseImage('image@sha256:fixture', 'linux/arm64', '1.2.3', tagName, commands);
+    const smoke = calls.find(args => args[0] === 'run');
+    assert.equal(smoke.includes('FIBE_SMOKE_EMULATED_ARM64=1'), process.arch === 'x64');
+    assert.ok(!calls.find(args => args[0] === 'create').includes('FIBE_SMOKE_EMULATED_ARM64=1'));
     assert.ok(calls.some(args => args[0] === 'cp' && args[2] === 'container:/tmp/fibe-image-smoke'));
     assert.ok(settings?.split('\n').includes(`agentProvider: ${JSON.stringify(provider)}`));
     const probe = calls.find(args => args[0] === 'exec').at(-1);
