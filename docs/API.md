@@ -29,6 +29,7 @@ Several values that look like env vars are Fibe settings first:
 | `modelOptions` | `MODEL_OPTIONS` | Comma-separated string or YAML/JSON list returned by `GET /api/model-options`. |
 | `subagentModels` | `SUBAGENT_MODELS` | Optional map of native sub-agent role names to model IDs. The environment value is JSON. See [role models](#role-models). |
 | `defaultModel` | `DEFAULT_MODEL` | Initial model; falls back to the first `modelOptions` entry. |
+| `piVersion` | `PI_VERSION` | Exact Pi package version. Unset uses `pi` from PATH. `PI_API_PROVIDER` selects the manual key upstream. `PI_TURN_TIMEOUT_MS` defaults to 1800000. |
 | `dataDir` | `DATA_DIR` | Base persistence dir, default `<cwd>/data`. |
 | `systemPrompt` | `SYSTEM_PROMPT` | Inline prompt content from `fibe.yml` or `FIBE_SETTINGS_JSON`; settings promotion exposes it to child processes. A bare process env value is not a direct API input. If absent, the API loads the bundled `dist/assets/SYSTEM_PROMPT.md`. |
 | `hostRoot` | `HOST_ROOT` | Host root, default `/opt/fibe`; the local playground CLI receives `<hostRoot>/playgrounds` as `HOST_ROOT`. |
@@ -214,7 +215,7 @@ Supported provider transports:
 | `opencode` / `opencodex` (server) | Message `format: { type: "json_schema", schema }` |
 
 Codex `exec` and OpenCode `run`/`cli` transports are unsupported, as are Gemini,
-Antigravity, Cursor, and mock. Unsupported requests are rejected before saving
+Antigravity, Cursor, Pi and mock. Unsupported requests are rejected before saving
 or executing a turn; there is no prompt-only fallback.
 
 `GET /api/runtime-config` exposes `structuredOutput: boolean` from the selected
@@ -345,6 +346,7 @@ The API writes one JSON object per line to stdout or stderr for filtering by lev
 | Env or setting | Description |
 | --- | --- |
 | `LOG_LEVEL` | `error`, `warn`, `info` (default), `log`, `debug`, `verbose` (case-insensitive). `info` and `log` are equivalent. |
+| `piVersion` | `PI_VERSION` | Exact Pi package version. Unset uses `pi` from PATH. `PI_API_PROVIDER` selects the manual key upstream. `PI_TURN_TIMEOUT_MS` defaults to 1800000. |
 | `dataDir` | Base directory for persistence. Configure via `fibe.yml` or `FIBE_SETTINGS_JSON`; it is promoted to `DATA_DIR` for child/runtime helpers. |
 | `postInitScript` | Optional shell script run once on first container load. Configure via Fibe settings. |
 | `hostRoot` | Base Host directory for Fibe local playground discovery. Configure via Fibe settings. |
@@ -352,7 +354,7 @@ The API writes one JSON object per line to stdout or stderr for filtering by lev
 
 ### Provider and frontend environment
 
-`AGENT_PROVIDER` accepts `mock`, `gemini`, `antigravity`, `claude-code`, `openai`, `openai-codex`, `cursor`, `opencode`, and `opencodex` (`opencodex` is an alias of `opencode`). `AGENT_AUTH_MODE` accepts `oauth` or `api-token`.
+`AGENT_PROVIDER` accepts `mock`, `gemini`, `antigravity`, `claude-code`, `openai`, `openai-codex`, `cursor`, `pi`, `opencode`, and `opencodex` (`opencodex` is an alias of `opencode`). `AGENT_AUTH_MODE` accepts `oauth` or `api-token`.
 
 In `api-token` mode, provider strategies read their provider-specific API key env vars:
 
@@ -362,6 +364,7 @@ In `api-token` mode, provider strategies read their provider-specific API key en
 | OpenAI / Codex | `OPENAI_API_KEY` |
 | Gemini / Antigravity | `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GOOGLE_API_KEY` |
 | Cursor | `CURSOR_API_KEY` |
+| [Pi](providers/runtime-contracts.md#pi) | `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` or scoped native files |
 | OpenCode | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` |
 
 Chat detects standalone and embedded modes. Unless set, `VITE_THEME_SOURCE` and `VITE_LOCALE_SOURCE` use `localStorage` when standalone and `frame` in an iframe. Embedded mode hides theme and locale controls unless their hide settings (for example `VITE_HIDE_THEME_SWITCH`) are explicitly false.
@@ -442,7 +445,7 @@ Structured error payloads may include `code: "NEED_AUTH"`, `code: "AGENT_BUSY"`,
 ### Native session controls
 
 When `GET /api/runtime-config` advertises `sessionActions: true`, check availability
-for the current conversation. Claude SDK, Codex app-server and OpenCode serve
+for the current conversation. Claude SDK, Codex app-server, Pi RPC and OpenCode serve
 support both actions. A saved provider session and Chat history are required.
 Empty, read-only, busy and queued conversations and those awaiting input do
 not offer actions. The mock provider simulates both operations for tests.

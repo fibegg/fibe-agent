@@ -18,6 +18,7 @@ that evidence and report unconfigured probes as skipped.
 | `claude-code` (default) | | `@anthropic-ai/claude-agent-sdk` (in-process SDK) | `claude-code` |
 | `openai-codex` | `openai` | `@openai/codex` CLI | `openai-codex` |
 | `cursor` | | `cursor-agent` CLI | `cursor` |
+| `pi` | | Pi JSONL RPC | `pi` |
 | `opencode` | `opencodex` | `opencode-ai` CLI | `opencode` |
 | `mock` | | built in, no CLI | none |
 
@@ -70,6 +71,7 @@ Gemini `{ "agent_token.txt": "ya29.xxx" }`; Claude Code and OpenCode
 | `claude-code` | `/home/node/.claude` |
 | `openai-codex` | `/home/node/.codex` |
 | `cursor` | `/home/node/.cursor` |
+| `pi` | `/home/node/.pi/fibe-agent` |
 | `opencode` | `/home/node/.local/share/opencode` |
 
 ## Codex
@@ -169,6 +171,65 @@ incomplete and unsuccessful results never save a new session marker.
 - [Cursor authentication](https://cursor.com/docs/cli/reference/authentication)
 - [Cursor parameters](https://cursor.com/docs/cli/reference/parameters)
 - [Cursor streaming output](https://cursor.com/docs/cli/reference/output-format)
+
+## Pi
+
+Set `AGENT_PROVIDER=pi` and `AGENT_AUTH_MODE=api-token`. Community and
+Enterprise can supply an exact stable `PI_VERSION` at runtime. Environment
+settings take precedence over `piVersion` in the Agent settings. The Fibe
+CLI uses its own `cliVersion` setting.
+
+On first model refresh or execution, the runtime installs the requested
+`@earendil-works/pi-coding-agent` via npm with lifecycle scripts disabled.
+Concurrent conversations share one install. The cache lives under
+`$XDG_CACHE_HOME/fibe/pi` (default `~/.cache/fibe/pi`) by platform, architecture
+and version. A cold cache requires npm registry access. A bad selection or
+failed install fails the request. When the version is absent, supply a
+compatible `pi` executable on PATH. The image does not bake in a Pi version.
+The root devDependency only supplies the real CLI for offline tests.
+
+Use the upstream's API key environment variable or inject a Pi-native
+`auth.json` containing a provider map such as
+`{"openrouter":{"type":"api_key","key":"<key>"}}`. A key pasted in Chat goes
+to `PI_API_PROVIDER` (default `openrouter`). Logout removes the scoped
+`auth.json` and stops warm processes. Environment keys and externally managed
+`models.json` credentials remain available. Use a dedicated `SESSION_DIR`,
+which takes precedence over `PI_CODING_AGENT_DIR` and `~/.pi/fibe-agent`.
+Native files can contain command expressions. Only install trusted files.
+
+Choose exact `provider/model` IDs from the picker. Slashes and suffixes in
+the model ID are preserved. For a local OpenAI-compatible endpoint, put a
+`models.json` like this in the config directory and select `local/my-model`.
+Use an address reachable from the Agent container.
+
+```json
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://ollama:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "models": [{ "id": "my-model" }]
+    }
+  }
+}
+```
+
+Pi receives the shared workspace, scoped transcript, appended system prompt,
+`AGENTS.md`, and explicit Skills from the config directory and workspace
+`.agents/skills` and `.pi/skills`. The built-in MCP extension reads
+`mcp.json`. Project configuration and automatic third-party extensions stay
+disabled. Fibe controls the RPC arguments. Pi uses the Fibe queue for steering.
+Interactive OAuth, schema output, sub-agent roles and native plans are outside
+this provider's current contract.
+
+Use a Pi release supporting [RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)
+with prompt dispositions, `agent_settled`, `clone` and built-in MCP. Each process
+serves one conversation, retires after five idle minutes, and restarts on
+configuration changes. The default 30-minute turn deadline is adjustable with
+`PI_TURN_TIMEOUT_MS` (1 to 86400000). Model discovery uses a separate process.
+The offline loopback test exercises the real CLI, a scripted model, local tools,
+resume, cloning and compaction without an external account.
 
 ## OpenCode
 

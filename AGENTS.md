@@ -2,7 +2,7 @@
 
 Fibe Agent is the Agent runtime: a NestJS + Fastify API (`apps/api`) that runs
 one coding-agent provider (Claude Code, Codex, Gemini, Antigravity, Cursor,
-OpenCode or a mock) and a React + Vite Chat client (`apps/chat`). It ships as
+OpenCode, Pi or a mock) and a React + Vite Chat client (`apps/chat`). It ships as
 one container image per provider.
 
 This file holds the rules you need to change the repository safely. Reference
@@ -60,7 +60,7 @@ pins the API runtime dependencies installed in the image with `npm ci`.
   does not collect coverage.
 - Pin every version exactly: npm dependencies, base images, downloaded tools
   (with SHA-256 or SHA-512), provider CLIs. A missing pin fails the build; it
-  never falls back to `latest`. The Fibe CLI is the deliberate exception (see
+  never falls back to `latest`. Pi uses the platform-selected version or a preinstalled executable. The Fibe CLI also has its own version policy (see
   Images).
 - User-visible copy names no internal details; put diagnostics in logs.
 - Configuration added for the API goes into `fibe.example.yml` (settings) or
@@ -167,17 +167,20 @@ Dockerfile would take precedence over `.dockerignore` for that Dockerfile.
 
 ## Images
 
-- One image per provider, baked in with `--build-arg AGENT_PROVIDER=<value>`,
-  which installs that provider's CLI next to the shared tools (git, Docker CLI,
+- Build one image per provider with `--build-arg AGENT_PROVIDER=<value>`.
+  Each image includes the shared tools (git, Docker CLI,
   ripgrep, fd, Python, Deno, uv, ffmpeg, ImageMagick, Playwright/Chromium,
   sqlite3, pandoc; versions in `docs/runtime-tools.md`). Release builds produce `linux/amd64` and `linux/arm64` and publish to GHCR as
   `<provider>-latest` (`main`), `<provider>-latest-dev` (`dev`) and
   `<provider>-<git-sha>`. Image tags: `gemini`, `antigravity`, `claude-code`,
-  `openai-codex`, `cursor`, `opencode`.
+  `openai-codex`, `cursor`, `opencode`, `pi`.
 - Shared runtime steps exist in both `Dockerfile` and `Dockerfile.dev`; change
   them together. The final stage copies the built `dist/` (API) and `chat/`
   bundles last so code changes do not invalidate the tool layers.
-- Provider CLIs are installed by `scripts/install-provider.mjs` in both
+- Pi resolves `PI_VERSION` at runtime or uses `pi` from PATH when unset. Its
+  root devDependency is only a loopback test fixture. Keep provider version
+  selection independent of `cliVersion`, which controls the Fibe CLI.
+- Other provider CLIs are installed by `scripts/install-provider.mjs` in both
   recipes: npm providers use the exact version from the root `package.json`;
   Cursor and Antigravity use `scripts/provider-versions.json` (Antigravity with
   per-architecture SHA-512). `bun run provider:pins` reports how far each pin

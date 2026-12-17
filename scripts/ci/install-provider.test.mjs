@@ -14,6 +14,13 @@ test('all shipped npm providers use exact package pins on both image architectur
   }
 });
 
+test('Pi runtime selection never installs the development fixture in an image', () => {
+  for (const arch of ['x64', 'arm64']) {
+    assert.deepEqual(installationPlan('pi', arch, dependencies, versions), { provider: 'pi', runtime: true });
+  }
+  assert.equal(dependencies['@earendil-works/pi-coding-agent'], undefined);
+});
+
 test('missing or floating dependency fails instead of silently installing latest', () => {
   for (const version of [undefined, '^0.159.2', 'latest', '0.159.2-beta.1']) {
     assert.throws(() => installationPlan('openai_codex', 'x64', { '@openai/codex': version }, versions), /exact stable version/);

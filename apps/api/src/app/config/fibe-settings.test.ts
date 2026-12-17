@@ -257,6 +257,7 @@ describe('applyFibeSettings', () => {
   const MANAGED_KEYS = [
     'FIBE_SETTINGS_JSON',
     'AGENT_PROVIDER',
+    'PI_VERSION',
     'AGENT_PASSWORD',
     'AGENT_AUTH_MODE',
     'MODEL_OPTIONS',
@@ -338,6 +339,16 @@ describe('applyFibeSettings', () => {
     process.env.SUBAGENT_MODELS = '{"Plan":"opus"}';
     applyFibeSettings();
     expect(process.env.SUBAGENT_MODELS).toBe('{"Plan":"opus"}');
+  });
+
+  test('Pi and Fibe CLI versions are independent and the environment wins', () => {
+    process.env.FIBE_SETTINGS_JSON = JSON.stringify({ piVersion: '2.3.4', cliVersion: '0.5.6' });
+    applyFibeSettings();
+    expect(process.env.PI_VERSION).toBe('2.3.4');
+    expect(process.env.FIBE_CLI_VERSION).toBe('0.5.6');
+    process.env.PI_VERSION = '2.3.5';
+    applyFibeSettings();
+    expect(process.env.PI_VERSION).toBe('2.3.5');
   });
 
   test('promotes agentProvider to AGENT_PROVIDER', () => {

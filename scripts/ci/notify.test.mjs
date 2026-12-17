@@ -18,7 +18,7 @@ test('release metadata does not change the result of passing or failing CI steps
     await writeJson('cli-build', { agentSha: 'fixture', cliBuild: { version: '1.2.3' } });
     for (const [provider, step] of [
       ['gemini', 'gemini'], ['antigravity', 'antigravity'], ['claude-code', 'claude'],
-      ['openai-codex', 'codex'], ['opencode', 'opencode'], ['cursor', 'cursor'],
+      ['openai-codex', 'codex'], ['opencode', 'opencode'], ['pi', 'pi'], ['cursor', 'cursor'],
     ]) {
       const service = `ci-build-${step}`;
       await writeJson(service, { service, status: 'passed', exit_code: 0 });

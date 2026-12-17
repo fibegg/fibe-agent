@@ -12,7 +12,7 @@ if (!releaseSha || cliBuild.candidate) {
   const { image } = context;
   const sourceBranch = process.env.FIBE_BRANCH || 'main';
   const resultsDir = process.env.CI_RESULTS_DIR || '/results';
-  const providers = ['gemini', 'antigravity', 'claude-code', 'openai-codex', 'opencode', 'cursor'];
+  const providers = ['gemini', 'antigravity', 'claude-code', 'openai-codex', 'opencode', 'pi', 'cursor'];
   const images = await Promise.all(providers.map(async provider => {
     const result = JSON.parse(await readFile(path.join(resultsDir, `promotion-${provider}.json`), 'utf8'));
     const [target] = providerImageTags({ provider, tagName: provider, sourceBranch, gitSha: releaseSha }, cliBuild);

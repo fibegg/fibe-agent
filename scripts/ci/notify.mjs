@@ -19,6 +19,7 @@ const imageStepLabels = {
   'ci-build-claude': 'Claude Code',
   'ci-build-codex': 'OpenAI Codex',
   'ci-build-opencode': 'OpenCode',
+  'ci-build-pi': 'Pi',
   'ci-build-cursor': 'Cursor',
 };
 
@@ -108,7 +109,7 @@ function printFailurePayload(payload) {
 }
 
 async function collectVerifiedImagePulls(summary, detail) {
-  const imageSteps = ['ci-build-gemini', 'ci-build-antigravity', 'ci-build-claude', 'ci-build-codex', 'ci-build-opencode', 'ci-build-cursor'];
+  const imageSteps = ['ci-build-gemini', 'ci-build-antigravity', 'ci-build-claude', 'ci-build-codex', 'ci-build-opencode', 'ci-build-pi', 'ci-build-cursor'];
   const pulls = [];
   let missingImages = 0;
 

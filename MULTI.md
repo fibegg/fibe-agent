@@ -22,6 +22,7 @@ Per conversation: messages, activity log, raw provider traffic, uploads, pending
 | --- | --- | --- |
 | Claude SDK | `claude_workspace` | `.claude_session` |
 | Codex | `codex_workspace` | `.codex_session` (app-server thread id) |
+| Pi | `pi_workspace` | `.pi-session.jsonl` (native transcript) |
 | OpenCode | `opencode_workspace` | `.opencode_session` (`ses_...` id) |
 | Gemini | `gemini_workspace` | `.gemini_session` (Gemini session UUID) |
 | Antigravity | `antigravity_workspace` | `.antigravity_session` |
@@ -43,6 +44,7 @@ One active turn per conversation; different conversations run in parallel, each 
 | --- | --- | --- | --- | --- |
 | Claude SDK | `@anthropic-ai/claude-agent-sdk` | yes | no: interrupt, text folded into next turn | yes |
 | Codex | `codex app-server` (default) or `codex exec` | yes | yes, `turn/steer` | yes |
+| Pi | `pi --mode rpc` | yes | no, Fibe queue | yes |
 | OpenCode | `opencode serve` (default) or `opencode run --format json` | yes | no, queued pending input | yes |
 | Gemini | headless `gemini -p` / `--resume` | best effort | no, queued | yes |
 | Antigravity | headless `agy` / `--conversation` | best effort | no, queued | yes |
@@ -51,6 +53,12 @@ One active turn per conversation; different conversations run in parallel, each 
 **Claude SDK** (`claude-sdk.strategy.ts`): each user turn starts a fresh `query({ prompt: asyncQueue, options })` that resumes the marker's session; the query lives only while the turn runs. With no marker and a UUID conversation, the Fibe UUID is passed as SDK `sessionId`; a session id reported later is persisted. Native session support is reported, so Fibe history is not replayed. The resolved local `claude` executable is passed as `pathToClaudeCodeExecutable` instead of relying on the optional native binary package. Inline stdio MCP servers, including `fibe-local`, are recreated with each query: keep needed state in files, Fibe APIs or the provider session.
 
 **Codex** (`openai-codex.strategy.ts`): `codex app-server --listen stdio://` JSON-RPC; starts or resumes the conversation's thread and stores its id (Codex owns thread ids, Fibe UUIDs are not used). Steer calls `turn/steer` with `threadId`, `expectedTurnId` and text; on failure the text is queued for the next turn. Interrupt calls `turn/interrupt`. Native session support is reported only when a marker exists; otherwise Fibe history is injected. Transport overrides: `CODEX_AGENT_TRANSPORT=app-server|appserver|exec|cli`, `CODEX_USE_APP_SERVER=0|false|no`; `exec` cannot steer.
+
+**Pi** ([provider setup](docs/providers/runtime-contracts.md#pi)) shares a warm
+process across connections to the same conversation. Each conversation owns
+its JSONL file. Pi writes the user message before the first reply. A session
+can therefore survive an incomplete turn. Fibe owns the queue and request
+receipts. Fork clones the current leaf into an independent session.
 
 **OpenCode** (`opencode.strategy.ts`, `http-app-server-process.ts`): HTTP + SSE against `opencode serve` (`POST /session`, `GET /session/:id`, `POST /session/:id/message`, `GET /event`, `POST /session/:id/abort`, `GET /global/health`). Text deltas become chat chunks, reasoning deltas activity reasoning, tool events Fibe tool activity, `session.error` a provider error, `session.idle` the end of the turn. Interrupt aborts SSE/prompt controllers and the active session. `opencode.json` in the workspace avoids permission prompts. Overrides: `OPENCODE_AGENT_TRANSPORT=app-server|appserver|run|cli`, `OPENCODE_USE_APP_SERVER=0|false|no`.
 

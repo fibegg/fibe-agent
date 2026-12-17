@@ -26,13 +26,13 @@
 
 **Fibe Agent** is the open-source container runtime behind every Agent in [Fibe](https://fibe.gg) — a strictly self-hosted platform where Docker Compose Playgrounds and always-on 24/7 Cloud Agents run on your own Linux hardware and your own AI subscriptions or local models.
 
-It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs Gemini, Antigravity, Claude Code, OpenAI Codex, Cursor, OpenCode (including local Ollama/vLLM models), or a mock provider over a streaming WebSocket. The client includes chat, a **CodeMirror 6 editor**, an **xterm.js terminal**, activity history, file editing, voice input, attachments, `@` file references, OAuth, Light/Dark themes, and iframe support.
+It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs Gemini, Antigravity, Claude Code, OpenAI Codex, Cursor, Pi, OpenCode (including local Ollama/vLLM models), or a mock provider over a streaming WebSocket. The client includes chat, a **CodeMirror 6 editor**, an **xterm.js terminal**, activity history, file editing, voice input, attachments, `@` file references, OAuth, Light/Dark themes, and iframe support.
 
 ## Features at a glance
 
 | Area | Details |
 | --- | --- |
-| **Agent providers** | `gemini`, `antigravity`, `claude-code`, `openai-codex`, `cursor`, `opencode`, or `mock`, selected with `AGENT_PROVIDER`. Supports OAuth and API tokens. |
+| **Agent providers** | `gemini`, `antigravity`, `claude-code`, `openai-codex`, `cursor`, `opencode`, `pi`, or `mock`, selected with `AGENT_PROVIDER`. Supports OAuth and API tokens. |
 | **Streaming chat** | WebSocket at `/ws` with per-chunk streaming, reasoning/thinking steps, tool-call and file-created events, token usage, and agent interrupt. |
 | **Code editor** | CodeMirror 6 with highlighting for 15+ languages, unsaved-change indicators, shortcuts, and REST-backed saves. |
 | **Interactive terminal** | xterm.js terminal backed by `node-pty` over `/ws-terminal`, spawning shells in the playground directory. |
@@ -48,6 +48,13 @@ It combines a **NestJS + Fastify** API with a **React + Vite** client. It runs G
 | **Structured logging** | One JSON object per line with request IDs and HTTP/WebSocket context; `LOG_LEVEL`. |
 | **Testing** | Co-located unit tests (Bun for the API, Vitest for Chat), plus end-to-end suites for the API and Chat. |
 | **Docker** | Multi-arch (`linux/amd64`, `linux/arm64`) GHCR images per provider, published by the Compose CI in [`ci.yml`](ci.yml). |
+
+## Pi
+
+Set `AGENT_PROVIDER=pi` and supply an API key such as `OPENROUTER_API_KEY`.
+Use a fully qualified model from the model picker. Supply an exact
+`PI_VERSION` at runtime or provide a compatible `pi` executable on `PATH`.
+See [Pi setup and local models](docs/providers/runtime-contracts.md#pi).
 
 ## Architecture
 
@@ -73,6 +80,7 @@ flowchart LR
     Gemini["Gemini CLI"]
     Claude["Claude Code"]
     Codex["OpenAI Codex"]
+    Pi["Pi RPC"]
     OpenCode["OpenCode"]
   end
 
@@ -88,6 +96,7 @@ flowchart LR
   Strategies --> Gemini
   Strategies --> Claude
   Strategies --> Codex
+  Strategies --> Pi
   Strategies --> OpenCode
 ```
 

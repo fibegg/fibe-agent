@@ -31,6 +31,8 @@ function providerLabel(provider: string | null): string | null {
       return 'Gemini';
     case 'antigravity':
       return 'Antigravity';
+    case 'pi':
+      return 'Pi';
     case 'opencode':
     case 'opencodex':
       return 'OpenCode';

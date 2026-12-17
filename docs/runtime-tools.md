@@ -1,11 +1,16 @@
 # Runtime tools
 
-Both Docker recipes call `scripts/install-provider.mjs`. npm provider versions
-come from exact root `package.json` dependencies; Cursor and Antigravity releases
-come from `scripts/provider-versions.json`. Missing versions and unknown providers
-fail the build (never latest); each installed CLI must pass `--version` and `--help`.
-Provider versions belong to agent releases: standalone installs of other versions may
-break parsing or connectivity, and only the pinned version is tested. API runtime dependencies use their own `apps/api/package-lock.json`
+Both Docker recipes call `scripts/install-provider.mjs`. For CLIs installed
+in the image, npm versions come from exact root `package.json` dependencies.
+Cursor and Antigravity releases come from `scripts/provider-versions.json`.
+Missing pins and unknown providers fail the build. Each installed CLI must
+pass `--version` and `--help`.
+
+Community and Enterprise select Pi at runtime via `PI_VERSION`. When unset,
+the Agent uses a preinstalled `pi` on `PATH`. The exact Pi devDependency
+is used only for tests.
+
+API runtime dependencies use their own `apps/api/package-lock.json`
 and `npm ci`; the workspace builder uses `bun.lock`. CI checks cached Bun and
 node-gyp versions before reusing them. The Antigravity manifest includes the publisher's SHA512 for each
 architecture. Cursor uses its versioned download URL and a stable runtime path.
@@ -20,6 +25,7 @@ the latest published versions; see [Pin drift and bumps](#pin-drift-and-bumps).
 | Anthropic SDK | 0.131.0 | [npm](https://www.npmjs.com/package/@anthropic-ai/sdk) |
 | Codex | 0.159.3 | [npm](https://www.npmjs.com/package/@openai/codex) |
 | Gemini CLI | 0.62.0 | [npm](https://www.npmjs.com/package/@google/gemini-cli) |
+| Pi | Runtime selection via `PI_VERSION` or `PATH` | [Pi setup](providers/runtime-contracts.md#pi) |
 | OpenCode | 1.18.34 | [npm](https://www.npmjs.com/package/opencode-ai) |
 | Cursor Agent | 2026.09.28-64d2043 | [installer](https://cursor.com/install) |
 | Antigravity | 1.2.14 | [installer](https://antigravity.google/cli/install.sh) |

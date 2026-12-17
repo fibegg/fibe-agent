@@ -9,7 +9,7 @@
 # Agent Core
 
 # AI provider backend.
-# Supported: gemini, antigravity, claude-code, openai-codex, opencode, cursor
+# Supported: gemini, antigravity, claude-code, openai-codex, opencode, pi, cursor
 # Default: claude-code
 # agentProvider: gemini
 
@@ -134,6 +134,13 @@
 # Version of the Fibe CLI binary to use.
 # When managed by the platform, this is set automatically.
 # cliVersion: "0.9.42"
+
+# Pi only. PI_VERSION takes precedence. Omit for a preinstalled pi on PATH.
+# piVersion: "<exact version supplied by the platform>"
+# agentProvider: pi
+# agentAuthMode: api-token
+# sessionDir: /home/node/.pi/fibe-agent
+# defaultModel: openrouter/openai/gpt-oss-120b:free
 
 # Extra CLI arguments passed to the AI provider process.
 # Keys and values depend on the provider. Example for claude-code:

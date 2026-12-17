@@ -6,6 +6,7 @@ import { CursorStrategy } from './cursor.strategy';
 import { GeminiStrategy } from './gemini.strategy';
 import { MockStrategy } from './mock.strategy';
 import { OpencodeAppServer, OpencodeStrategy } from './opencode.strategy';
+import { PiRuntime, PiStrategy } from './pi.strategy';
 import { OpenaiCodexStrategy } from './openai-codex.strategy';
 import type { AgentStrategy, ConversationDataDirProvider } from './strategy.types';
 
@@ -19,6 +20,7 @@ const PROVIDER_NAMES = [
   'openai-codex',
   'opencode',
   'opencodex',
+  'pi',
 ] as const;
 
 const AUTH_MODE_NAMES = ['oauth', 'api-token'] as const;
@@ -38,15 +40,22 @@ function resolveAuthMode(): AuthMode {
 
 @Injectable()
 export class StrategyRegistryService implements OnModuleDestroy {
+  private readonly piRuntimes = new Map<string, PiRuntime>();
   private readonly opencodeServers = new Map<string, OpencodeAppServer>();
 
   async onModuleDestroy(): Promise<void> {
-    await this.stopOpencodeServers();
+    await Promise.all([this.stopOpencodeServers(), this.stopPiRuntimes()]);
   }
 
   stopConversationRuntime(conversationId: string, removed = false): void {
+    void this.piRuntimes.get(conversationId)?.stop(true);
+    if (removed) this.piRuntimes.delete(conversationId);
     void this.opencodeServers.get(conversationId)?.stop();
     if (removed) this.opencodeServers.delete(conversationId);
+  }
+
+  private async stopPiRuntimes(): Promise<void> {
+    await Promise.all([...this.piRuntimes.values()].map(runtime => runtime.stop(true)));
   }
 
   private async stopOpencodeServers(): Promise<void> {
@@ -86,6 +95,12 @@ export class StrategyRegistryService implements OnModuleDestroy {
       case 'openai':
       case 'openai-codex':
         return new OpenaiCodexStrategy(useApiToken, conversationDataDir);
+      case 'pi': {
+        const id = conversationDataDir.getConversationId?.() || 'default';
+        const runtime = this.piRuntimes.get(id) ?? new PiRuntime();
+        this.piRuntimes.set(id, runtime);
+        return new PiStrategy(conversationDataDir, runtime, () => { void this.stopPiRuntimes(); });
+      }
       case 'opencode':
       case 'opencodex':
         return this.resolveOpencodeStrategy(conversationDataDir);

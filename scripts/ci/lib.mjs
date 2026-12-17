@@ -280,6 +280,7 @@ export function providerDisplayName(provider) {
     claude_code: 'Claude Code',
     openai_codex: 'OpenAI Codex',
     opencode: 'OpenCode',
+    pi: 'Pi',
     cursor: 'Cursor Agent',
   }[provider] || provider;
 }

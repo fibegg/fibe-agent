@@ -1,5 +1,7 @@
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { piAgentDir, piLiteral, readPiConfig, writePiFile } from './pi-config';
+import { DEFAULT_ASK_TIMEOUT_MS } from '../local-mcp/local-mcp-types';
 import { Logger } from '@nestjs/common';
 
 const getHome = () => process.env.HOME ?? '/home/node';
@@ -527,6 +529,42 @@ const PROVIDER_WRITERS: Record<
       : `${tomlBlocks}\n`;
     writeFileSync(configPath, finalContent);
     logger.log(`Wrote Codex MCP config (TOML) to ${configPath}`);
+  },
+
+  pi: (servers, fullManifest) => {
+    const file = join(piAgentDir(), 'mcp.json');
+    const config = readPiConfig(file);
+    const literalValues = (values: Record<string, string> = {}) =>
+      Object.fromEntries(Object.entries(values).map(([name, value]) => [name, piLiteral(value)]));
+    const native = Object.fromEntries(Object.entries(servers).map(([name, entry]) => {
+      const local = name === 'fibe-local';
+      if (entry.command) {
+        const env = literalValues(entry.env);
+        const docker = entry.command === 'uvx' && entry.args?.[0] === 'mcp-server-docker' &&
+          existsSync('/usr/local/bin/mcp-server-docker');
+        if (local) {
+          // One config file, resolved in the child of the owning conversation.
+          env.CONVERSATION_ID = env.FIBE_CHAT_CONVERSATION_ID = '$FIBE_CHAT_CONVERSATION_ID';
+        }
+        const wait = Number.parseInt(process.env.ASK_USER_TIMEOUT_MS || '', 10) || DEFAULT_ASK_TIMEOUT_MS;
+        return [name, {
+          command: docker ? '/usr/local/bin/mcp-server-docker' : entry.command,
+          args: docker ? entry.args?.slice(1) : entry.args ?? [], env,
+          exposure: 'direct',
+          ...(local ? {timeout: Math.ceil(wait / 1000) + 10} : {}),
+        }];
+      }
+      if (entry.type === 'sse') {
+        return [name, {...toNativeJsonEntry(entry), exposure: 'direct'}];
+      }
+      const headers = literalValues(collectHttpHeaders(entry));
+      if (entry.bearerTokenEnvVar && /^[A-Za-z_][A-Za-z_0-9]*$/.test(entry.bearerTokenEnvVar)) {
+        headers.Authorization = 'Bearer $' + entry.bearerTokenEnvVar;
+      }
+      return [name, {url: entry.serverUrl, headers, exposure: 'direct'}];
+    }));
+    config.mcpServers = mergeMcpServers(config.mcpServers, native, fullManifest);
+    writePiFile(file, JSON.stringify(config));
   },
 
   /**

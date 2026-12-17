@@ -348,6 +348,8 @@ RUN if [ "$AGENT_PROVIDER" = "gemini" ]; then \
     mkdir -p /home/node/.codex && chown -R node:node /home/node/.codex; \
     elif [ "$AGENT_PROVIDER" = "claude_code" ] || [ "$AGENT_PROVIDER" = "claude-code" ]; then \
     mkdir -p /home/node/.claude && chown -R node:node /home/node/.claude; \
+    elif [ "$AGENT_PROVIDER" = "pi" ]; then \
+    mkdir -p /home/node/.pi/fibe-agent && chown -R node:node /home/node/.pi; \
     elif [ "$AGENT_PROVIDER" = "opencode" ]; then \
     mkdir -p /home/node/.local/share/opencode && chown -R node:node /home/node/.local; \
     elif [ "$AGENT_PROVIDER" = "cursor" ]; then \
@@ -356,9 +358,9 @@ RUN if [ "$AGENT_PROVIDER" = "gemini" ]; then \
     mkdir -p /home/node/.gemini/antigravity-cli && chown -R node:node /home/node/.gemini; \
     fi
 
-# The stock OpenCode Docker MCP command uses the baked tool and its Python 3.12 runtime.
+# The stock OpenCode and Pi Docker MCP command uses the baked tool and its Python 3.12 runtime.
 RUN --mount=type=cache,target=/root/.cache/uv set -eu; \
-    if [ "$AGENT_PROVIDER" = "opencode" ]; then \
+    if [ "$AGENT_PROVIDER" = "opencode" ] || [ "$AGENT_PROVIDER" = "pi" ]; then \
       version="$(node -p 'require("/usr/local/share/fibe/provider-versions.json").dockerMcp.version')"; \
       UV_PYTHON_INSTALL_DIR=/usr/local/lib/fibe/uv-python UV_TOOL_DIR=/usr/local/lib/fibe/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
         uv tool install --managed-python --python 3.12 "mcp-server-docker==$version"; \

@@ -33,6 +33,8 @@ export function installationPlan(provider, arch, dependencies, versions) {
     if (!/^https:\/\//.test(release.url) || !/^[a-f0-9]{128}$/.test(release.sha512)) throw new Error('Invalid Antigravity release');
     return { provider, binary: 'agy', version: versions.antigravity.version, ...release };
   }
+  // Pi is supplied at runtime by PI_VERSION or the operator's PATH.
+  if (provider === 'pi') return { provider, runtime: true };
   if (provider === 'mock') return { provider };
   throw new Error(`Unsupported provider: ${provider}`);
 }

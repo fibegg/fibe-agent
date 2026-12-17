@@ -17,6 +17,7 @@ for (const [job, provider] of [
   ['ci-build-claude', 'claude-code'],
   ['ci-build-codex', 'openai-codex'],
   ['ci-build-opencode', 'opencode'],
+  ['ci-build-pi', 'pi'],
   ['ci-build-cursor', 'cursor'],
 ]) {
   test(`${job} configures and probes the guarded ${provider} runtime`, async () => {

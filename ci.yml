@@ -229,6 +229,15 @@ services:
       PROVIDER: opencode
       TAG_NAME: opencode
 
+  ci-build-pi:
+    <<: *provider-build-step
+    labels: *source-labels
+    environment:
+      <<: *provider-build-env
+      CI_STEP_NAME: ci-build-pi
+      PROVIDER: pi
+      TAG_NAME: pi
+
   ci-build-cursor:
     <<: *provider-build-step
     labels: *source-labels
@@ -247,7 +256,7 @@ services:
     environment:
       <<: *env-build
       CI_STEP_NAME: ci-promote-release
-      CI_REQUIRED_STEPS: "ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-cursor"
+      CI_REQUIRED_STEPS: "ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-pi ci-build-cursor"
     command:
       - apk add --no-cache nodejs git >/dev/null 2>&1 && exec node /app/scripts/ci/ci-step.mjs node /app/scripts/ci/promote-release.mjs
 
@@ -268,7 +277,7 @@ services:
       DPASTE_TOKEN:
       FIBE_BRANCH:
       FIBE_REPOSITORY_LABEL:
-      CI_EXPECTED_STEPS: "ci-setup ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-cursor ci-promote-release"
+      CI_EXPECTED_STEPS: "ci-setup ci-lint ci-test ci-scan ci-build-common ci-build-gemini ci-build-antigravity ci-build-claude ci-build-codex ci-build-opencode ci-build-pi ci-build-cursor ci-promote-release"
       CI_RESULTS_WAIT_TIMEOUT_MS:
       CI_RESULTS_WAIT_INTERVAL_MS:
     restart: 'no'
