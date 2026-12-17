@@ -11,7 +11,9 @@ const legacyBody = 'history retained from the previous runtime';
 export async function smokeReleaseImage(image, platform, cliVersion, provider, commands = { run, captureText }) {
   const { run, captureText } = commands;
   const runtimeSmoke = await readFile(new URL('./runtime-smoke.mjs', import.meta.url));
-  await run('docker', ['run', '--rm', '--network', 'none', '--platform', platform, '--entrypoint', 'node', '-i', image, '--input-type=module'], { input: runtimeSmoke });
+  const emulation = process.arch === 'x64' && platform === 'linux/arm64'
+    ? ['-e', 'FIBE_SMOKE_EMULATED_ARM64=1'] : [];
+  await run('docker', ['run', '--rm', '--network', 'none', '--platform', platform, ...emulation, '--entrypoint', 'node', '-i', image, '--input-type=module'], { input: runtimeSmoke });
 
   const fixture = await mkdtemp(path.join(tmpdir(), 'fibe-image-smoke-'));
   let container;
