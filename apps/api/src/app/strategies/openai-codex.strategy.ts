@@ -1239,15 +1239,21 @@ export class OpenaiCodexStrategy extends AbstractCLIStrategy {
     threadId: string,
     model: string,
   ): Promise<string> {
-    const response = await appServer.request<CodexThreadResponse>(
-      'thread/resume',
-      {
-        ...this.appServerThreadParams(model),
-        threadId,
-        excludeTurns: true,
-      },
-    );
-    return response.thread.id;
+    const params = { ...this.appServerThreadParams(model), threadId, excludeTurns: true };
+    // The previous app-server can still own the writer lock just after
+    // turn/completed. Only retry a rejected resume, never a submitted turn.
+    const delays = [100, 200, 400, 800, 1600];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await appServer.request<CodexThreadResponse>('thread/resume', params);
+        return response.thread.id;
+      } catch (error) {
+        if (!(error instanceof JsonLineRpcResponseError) ||
+            error.message !== `thread ${threadId} already has an active writer` ||
+            attempt >= delays.length) throw error;
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+      }
+    }
   }
 
   private appServerThreadParams(model: string): Record<string, unknown> {

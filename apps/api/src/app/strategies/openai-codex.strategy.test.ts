@@ -118,6 +118,7 @@ const threadId = process.env.CODEX_FAKE_THREAD_ID || 'thread-app';
 const turnId = process.env.CODEX_FAKE_TURN_ID || 'turn-app';
 const delay = Number(process.env.CODEX_FAKE_TURN_DELAY_MS || '0');
 const message = process.env.CODEX_FAKE_MESSAGE || 'app response';
+let resumeAttempts = 0;
 
 function record(message) {
   if (requestsPath) fs.appendFileSync(requestsPath, JSON.stringify(message) + '\\n');
@@ -216,6 +217,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (msg.method === 'thread/resume') {
+    if (process.env.CODEX_FAKE_MODE === 'writer-busy' && resumeAttempts++ === 0) {
+      const error = { code: -32600, message: 'thread ' + msg.params.threadId + ' already has an active writer' };
+      console.log(JSON.stringify({ id: msg.id, error }));
+      return;
+    }
     respond(msg.id, {
       thread: {
         id: msg.params.threadId,
@@ -1586,6 +1592,31 @@ describe('OpenaiCodexStrategy', () => {
     expect(readFileSync(join(convDir, '.codex_session'), 'utf8')).toBe(
       'thread-existing-app',
     );
+  });
+
+  test('a releasing Codex writer retries only resume and sends the follow-up once', async () => {
+    process.env.CODEX_AGENT_TRANSPORT = 'app-server';
+    const fake = join(TEST_HOME, 'fake-codex-writer');
+    const log = join(TEST_HOME, 'writer-requests.jsonl');
+    writeFakeCodexAppServer(fake);
+    process.env.CODEX_BIN = fake;
+    process.env.CODEX_FAKE_REQUESTS_PATH = log;
+    process.env.CODEX_FAKE_MODE = 'writer-busy';
+    const dir = join(TEST_HOME, 'conversations', 'writer');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '.codex_session'), 'existing-writer');
+    const strategy = new OpenaiCodexStrategy(false, {
+      getConversationDataDir: () => dir,
+      getDefaultConversationDataDir: () => join(TEST_HOME, 'default-data'),
+      getConversationId: () => 'writer',
+      getEncryptionKey: () => undefined,
+    });
+    await strategy.executePromptStreaming('continue', 'gpt-5.4', () => undefined);
+    const calls = readJsonl(log).map(request => request.method);
+    expect(calls.filter(method => method === 'thread/resume')).toHaveLength(2);
+    expect(calls.filter(method => method === 'turn/start')).toHaveLength(1);
+    expect(calls).not.toContain('thread/start');
+    expect(readFileSync(join(dir, '.codex_session'), 'utf8')).toBe('existing-writer');
   });
 
   test('executePromptStreaming starts one Codex app-server turn per user turn', async () => {
