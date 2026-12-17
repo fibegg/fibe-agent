@@ -106,10 +106,15 @@ describe('MessageList', () => {
           Array.from(container.querySelectorAll('[data-message-id]'), (row) => row.getAttribute('data-message-id')),
         ).toEqual([userMessage.id, linkedReply.id]);
 
+        const reply = container.querySelector<HTMLElement>(`[data-message-id="${linkedReply.id}"]`)!;
+        // jsdom has no scrollIntoView. Wait for the scheduled frame before cleanup.
+        const scrollIntoView = vi.fn();
+        reply.scrollIntoView = scrollIntoView;
         act(() => {
           expect(ref.current?.scrollToMessage({ messageId: linkedReply.id })).toBe(true);
         });
-        expect(container.querySelector(`[data-message-id="${linkedReply.id}"]`)?.className).toContain('ring-ring');
+        expect(reply.className).toContain('ring-ring');
+        await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' }));
 
         response = [];
         await act(() => result.current.loadMessages());
