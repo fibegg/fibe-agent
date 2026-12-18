@@ -39,7 +39,8 @@ export function ModelPreview({file, conversationId = 'default'}: {file: Attachme
 
   return <div ref={box} className="relative overflow-hidden rounded-xl bg-muted" style={{height: expanded ? 'min(72vh,720px)' : 300}}>
     {page && <iframe title={file.caption || file.originalFilename} className="size-full border-0"
-      sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={page}
+      name={file.originalFilename.replace(/\.glb$/i, '').replace(/[^\p{L}\p{N} _-]/gu, '_').slice(0, 100) || 'model'}
+      sandbox="allow-scripts allow-downloads" referrerPolicy="no-referrer" srcDoc={page}
       onLoad={event => {
         const data = bytes.current;
         if (data && event.currentTarget.contentWindow) {

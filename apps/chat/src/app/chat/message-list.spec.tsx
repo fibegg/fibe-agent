@@ -421,6 +421,18 @@ describe('MessageList', () => {
     expect(screen.getByText('report.pdf').getAttribute('download')).toBe('report.pdf');
   });
 
+  it('keeps GLB export downloads in a sandbox and uses a safe model name', async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce(new Response(new Uint8Array([1])));
+    render(<MessageList messages={[{role:'assistant', body:'', created_at:'2026-12-18T12:00:00Z',
+      attachments:[{kind:'document', storedFilename:'123.glb', originalFilename:'Side view.GLB', mediaType:'model/gltf-binary'}]}]}
+      streamingText="" isStreaming={false} />);
+    const frame = await screen.findByTitle('Side view.GLB');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
+    expect(frame.getAttribute('name')).toBe('Side view');
+    expect(frame.getAttribute('srcdoc')).toContain('Save as picture');
+    expect(frame.getAttribute('srcdoc')).not.toContain('__FIBE_MODEL__');
+  });
+
   it('renders user message with imageUrls', () => {
     const messages: ChatMessage[] = [
       {
