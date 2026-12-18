@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { checkGlb } from '../../shared/glb.ts';
+import { checkGlb } from '@fibe/glb';
 
 const el = selector => document.querySelector(selector);
 const stage = el('main');
