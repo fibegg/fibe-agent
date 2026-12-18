@@ -33,20 +33,23 @@ export async function smokeReleaseImage(image, platform, cliVersion, provider, c
     await run('docker', ['cp', fixture, `${container}:${dataDir}`]);
     await run('docker', ['cp', path.join(fixture, 'fibe.yml'), `${container}:/app/fibe.yml`]);
     await run('docker', ['start', container]);
+    // Concurrent emulated boots spend most of their time compiling Node modules.
+    // The provider, access-control and retained-history assertions stay identical.
+    const requestTimeout = emulation.length ? 20_000 : 2000;
     const probe = `
       const base = 'http://127.0.0.1:3000/api';
-      const config = await fetch(base + '/runtime-config', { signal: AbortSignal.timeout(2000) });
+      const config = await fetch(base + '/runtime-config', { signal: AbortSignal.timeout(${requestTimeout}) });
       if (!config.ok) process.exit(1);
       const runtime = await config.json();
       if (runtime.requestReplyLink !== true || runtime.agentProvider !== ${JSON.stringify(provider)}) process.exit(1);
-      const unauthenticated = await fetch(base + '/conversations/default/messages', { signal: AbortSignal.timeout(2000) });
+      const unauthenticated = await fetch(base + '/conversations/default/messages', { signal: AbortSignal.timeout(${requestTimeout}) });
       if (unauthenticated.status !== 401) process.exit(1);
       const history = await fetch(base + '/conversations/default/messages', {
-        headers: { authorization: 'Bearer ${password}' }, signal: AbortSignal.timeout(2000),
+        headers: { authorization: 'Bearer ${password}' }, signal: AbortSignal.timeout(${requestTimeout}),
       });
       if (!history.ok || !(await history.json()).some(row => row.body === '${legacyBody}' && !row.requestId)) process.exit(1);
     `;
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + (emulation.length ? 420_000 : 90_000);
     while (Date.now() < deadline) {
       const ready = await captureText('docker', ['exec', container, 'node', '--input-type=module', '-e', probe])
         .then(() => true, () => false);
@@ -55,7 +58,7 @@ export async function smokeReleaseImage(image, platform, cliVersion, provider, c
         return;
       }
       if (await captureText('docker', ['inspect', '--format', '{{.State.Running}}', container]) !== 'true') break;
-      await sleep(1000);
+      await sleep(emulation.length ? 5000 : 1000);
     }
     throw new Error(`Image boot or retained-history smoke failed for ${image} on ${platform}`);
   } finally {

@@ -45,6 +45,8 @@ for (const [job, provider] of [
     assert.ok(settings?.split('\n').includes(`agentProvider: ${JSON.stringify(provider)}`));
     const probe = calls.find(args => args[0] === 'exec').at(-1);
     assert.ok(probe.includes(`runtime.agentProvider !== ${JSON.stringify(provider)}`));
+    const requestTimeout = process.arch === 'x64' ? 20_000 : 2000;
+    assert.equal(probe.split(`AbortSignal.timeout(${requestTimeout})`).length - 1, 3);
     assert.match(probe, /unauthenticated\.status !== 401/);
     assert.match(probe, /!history\.ok/);
   });

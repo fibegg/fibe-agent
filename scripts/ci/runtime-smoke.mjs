@@ -42,7 +42,10 @@ async function mcp(binary, args = [], env = {}, exercise = async () => {}) {
   });
   function request(id, method, params) {
     return new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => { pending.delete(id); reject(new Error(`${binary} ${method} timed out: ${stderr}`)); }, emulated && method === 'tools/call' ? browserTimeout : 30_000);
+      // Under QEMU, importing the MCP client and starting its HTTP bridge can exceed 30s.
+      const timeout = emulated && method === 'initialize' ? 120_000
+        : emulated && method === 'tools/call' ? browserTimeout : 30_000;
+      const deadline = setTimeout(() => { pending.delete(id); reject(new Error(`${binary} ${method} timed out: ${stderr}`)); }, timeout);
       pending.set(id, response => { clearTimeout(deadline); pending.delete(id); resolve(response); });
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })}\n`);
     });
