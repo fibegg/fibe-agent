@@ -2505,9 +2505,24 @@ describe('OrchestratorService', () => {
     await waitForIdle(ctx);
     expect(strategyCalls.at(-1)).toMatchObject({
       prompt: 'ship it',
-      systemPrompt: 'System prompt from fibe.yml',
       effort: 'max',
     });
+    const system = strategyCalls.at(-1)?.systemPrompt;
+    expect(system).toMatch(/^System prompt from fibe\.yml\n\nFIBE chat/);
+    expect(system).not.toContain('Built-in fallback prompt');
+    expect(system).toContain('Never send local links');
+    expect(system).toContain('attach_file');
+  });
+
+  test('native browser turns always get remote file delivery instructions', async () => {
+    const { orch, ctx, strategyCalls } = await createOrchestrator(undefined, { nativeSessionSupport: true });
+    ctx.isAuthenticated = true;
+    orch.isAuthenticated = true;
+    await orch.handleClientMessage(ctx, { action: WS_ACTION.SEND_CHAT_MESSAGE, text: 'send the model' });
+    const system = strategyCalls.at(-1)?.systemPrompt;
+    for (const instruction of ['Never send local links', 'file://', 'sandbox:', 'localhost', 'attach_file']) {
+      expect(system).toContain(instruction);
+    }
   });
 
   test('does not inject stored history for native-session strategies by default', async () => {
@@ -2540,7 +2555,8 @@ describe('OrchestratorService', () => {
 
     expect(result.accepted).toBe(true);
     await waitForIdle(ctx);
-    expect(strategyCalls.at(-1)?.systemPrompt).toBe('Built-in fallback prompt');
+    expect(strategyCalls.at(-1)?.systemPrompt).toMatch(/^Built-in fallback prompt\n\nFIBE chat/);
+    expect(strategyCalls.at(-1)?.systemPrompt).toContain('attach_file');
   });
 
   test('attachment steering builds complete provider context for capable strategies', async () => {

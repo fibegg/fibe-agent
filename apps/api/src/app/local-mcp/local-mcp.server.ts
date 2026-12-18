@@ -108,7 +108,7 @@ const TOOL_DEFINITIONS = [
   {
     name: LOCAL_TOOL.ATTACH_FILE,
     description:
-      'Attach a completed workspace file to your current reply. Use this for deliverables, including images, PDF and interactive self-contained GLB 2.0 models. Save the file first. Up to five files, 20 MiB each. Each revision is a separate snapshot.',
+      'Attach a completed workspace file to your current reply. Use this for deliverables, including images, PDF and interactive self-contained GLB 2.0 models. Save the file first. Never send local paths as links to the user. Up to five files, 20 MiB each. Each revision is a separate snapshot.',
     inputSchema: {
       type: 'object',
       properties: {

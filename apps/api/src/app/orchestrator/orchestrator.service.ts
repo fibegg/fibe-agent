@@ -1513,6 +1513,14 @@ export class OrchestratorService implements OnModuleInit {
       } else if (ctx.cachedSystemPromptFromFile !== null) {
         systemPrompt = ctx.cachedSystemPromptFromFile;
       }
+      // Apply to every provider, including native sessions and custom Agent prompts.
+      systemPrompt = [systemPrompt.trim(), [
+        'FIBE chat runs on a different device from your workspace.',
+        'Never send local links in replies, Markdown, images or widgets. This includes file:// and sandbox: URLs, absolute or relative filesystem links, localhost, loopback and container-only URLs.',
+        'To deliver a file, save it in the workspace and call the built-in attach_file tool with its relative path. Only say it is attached after the tool succeeds.',
+        'If a file cannot be attached, explain that. For web links use a real HTTP(S) URL reachable by the user. Never invent a public URL or publish a private file just to get a link.',
+        'When discussing source files you may mention a repository-relative path as inline code.',
+      ].join(' ')].filter(Boolean).join('\n\n');
       const injectPromptHistory = !ctx.strategy.hasNativeSessionSupport?.();
       const historyMessages = injectPromptHistory
         ? (() => {
