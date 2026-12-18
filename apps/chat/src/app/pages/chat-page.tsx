@@ -99,7 +99,6 @@ import type { PlaygroundPreviewService } from '../playground-preview/playground-
 import {
   QuestionCard,
   ConfirmCard,
-  ShowImageCard,
   NotifyToastContainer,
   type ToastItem,
 } from '../chat/components/local-tool-cards';
@@ -337,14 +336,6 @@ export function ChatPage() {
         message: string;
         confirmLabel?: string;
         cancelLabel?: string;
-      }
-    | {
-        kind: 'image';
-        key: string;
-        url?: string;
-        base64?: string;
-        mimeType?: string;
-        caption?: string;
       };
 
   const [localToolItems, setLocalToolItems] = useState<LocalToolItem[]>([]);
@@ -354,8 +345,7 @@ export function ChatPage() {
     if (data.type === 'prompt_closed' && data.promptId) {
       setLocalToolItems(prev => prev.filter(i => !('questionId' in i) || i.questionId !== data.promptId));
     } else if (data.type === 'pending_prompts_snapshot') {
-      setLocalToolItems(prev => [
-        ...prev.filter(i => i.kind === 'image'),
+      setLocalToolItems([
         ...(data.pendingPrompts ?? []).map(prompt => prompt.kind === 'question'
           ? { kind: 'ask' as const, questionId: prompt.promptId, question: prompt.question, placeholder: prompt.placeholder, suggestions: prompt.suggestions, questions: prompt.questions }
           : { kind: 'confirm' as const, questionId: prompt.promptId, message: prompt.message, confirmLabel: prompt.confirmLabel, cancelLabel: prompt.cancelLabel }),
@@ -382,18 +372,6 @@ export function ChatPage() {
           message,
           confirmLabel: data.confirmLabel,
           cancelLabel: data.cancelLabel,
-        },
-      ]);
-    } else if (data.type === 'show_image') {
-      setLocalToolItems((prev) => [
-        ...prev,
-        {
-          kind: 'image',
-          key: makeClientId('local-tool-image'),
-          url: data.url ?? undefined,
-          base64: data.base64 ?? undefined,
-          mimeType: data.mimeType,
-          caption: data.caption,
         },
       ]);
     } else if (data.type === 'notify' && data.message) {
@@ -717,8 +695,9 @@ export function ChatPage() {
       usage?: { inputTokens: number; outputTokens: number },
       model?: string,
       streamModel?: string | null,
+      reply?: ServerMessage,
     ) => {
-      const text = finalText?.trim() || t('chat.noOutput');
+      const text = reply?.body || finalText?.trim() || t('chat.noOutput');
       const log = activityLogRef.current;
       const storyForApi = log.map(
         ({ id, type, message, timestamp, details, command, path }) => ({
@@ -740,6 +719,7 @@ export function ChatPage() {
         {
           role: 'assistant',
           body: text,
+          ...(reply?.attachments?.length ? { id: reply.messageId, attachments: reply.attachments } : {}),
           created_at: new Date().toISOString(),
           story: storyForApi,
           ...(usage ? { usage } : {}),
@@ -782,9 +762,9 @@ export function ChatPage() {
   );
 
   const handleStreamEndWithTimer = useCallback(
-    (usage?: { inputTokens: number; outputTokens: number }, model?: string) => {
+    (usage?: { inputTokens: number; outputTokens: number }, model?: string, reply?: ServerMessage) => {
       setWorkingNow(Date.now());
-      handleStreamEnd(usage, model);
+      handleStreamEnd(usage, model, reply);
     },
     [handleStreamEnd],
   );
@@ -1743,17 +1723,6 @@ export function ChatPage() {
                       confirmLabel={item.confirmLabel}
                       cancelLabel={item.cancelLabel}
                       onConfirm={handleConfirmQuestion}
-                    />
-                  );
-                }
-                if (item.kind === 'image') {
-                  return (
-                    <ShowImageCard
-                      key={item.key}
-                      url={item.url}
-                      base64={item.base64}
-                      mimeType={item.mimeType}
-                      caption={item.caption}
                     />
                   );
                 }

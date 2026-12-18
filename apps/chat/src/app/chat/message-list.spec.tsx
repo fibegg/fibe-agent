@@ -413,6 +413,14 @@ describe('MessageList', () => {
     expect(screen.getByRole('link', { name: 'legacy.txt' })).toBeTruthy();
   });
 
+  it('displays saved assistant images and download links without requiring structured output', () => {
+    render(<MessageList messages={[{role:'assistant', body:'Done', created_at:'2026-12-18T12:00:00Z',
+      attachments:[{kind:'image', storedFilename:'123.png', originalFilename:'view.png', caption:'Side view'},
+        {kind:'document', storedFilename:'456.pdf', originalFilename:'report.pdf'}]}]} streamingText="" isStreaming={false} />);
+    expect(screen.getByAltText('Side view').getAttribute('src')).toContain('123.png');
+    expect(screen.getByText('report.pdf').getAttribute('download')).toBe('report.pdf');
+  });
+
   it('renders user message with imageUrls', () => {
     const messages: ChatMessage[] = [
       {

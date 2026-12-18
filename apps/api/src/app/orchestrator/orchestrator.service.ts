@@ -1,3 +1,4 @@
+import { ReplyFiles } from './reply-files';
 import { FileCheckpointsService } from '../playgrounds/file-checkpoints.service';
 import { ProviderUsageService } from '../provider-usage/provider-usage.service';
 import type { ResponseFormat } from '@shared/response-format';
@@ -1379,10 +1380,11 @@ export class OrchestratorService implements OnModuleInit {
         primary.metadata.storeGeneration === primary.generation && requestStore.matchesGeneration(primary.generation)));
     const run: { state?: 'completed' | 'failed' } = {};
     this.activeRuns.set(ctx, run);
+    const replyFiles = new ReplyFiles(this.uploadsService, ctx.conversationId, () => ctx.strategy.getWorkingDir?.(), isCurrent);
     let streamEnd: Record<string, unknown> | undefined;
     const finishDeps = () => {
       const deps = this.finishStreamDeps(ctx, bundle, replyEligible ? primary : undefined);
-      return { ...deps, send: (type: string, data?: Record<string, unknown>) => {
+      return { ...deps, attachments: replyFiles.files, send: (type: string, data?: Record<string, unknown>) => {
         if (type === WS_EVENT.STREAM_END) streamEnd = data ?? {};
         else if (isCurrent()) deps.send(type, data);
       } };
@@ -1642,6 +1644,7 @@ export class OrchestratorService implements OnModuleInit {
         }
         if (prompts.signal.aborted) throw new Error(INTERRUPTED_MESSAGE);
       }
+      const unbindFiles = this.localMcp.bindAttachments?.(ctx.conversationId, (file, caption) => replyFiles.attach(file, caption));
       try {
         if (!isCurrent()) return;
         if (requestMessageId) requestStore?.assertRequestGeneration(requestMessageId);
@@ -1658,6 +1661,8 @@ export class OrchestratorService implements OnModuleInit {
           { effort, previousAssistantMessages, ...(responseFormat ? { responseFormat } : {}) },
         );
       } finally {
+        unbindFiles?.();
+        replyFiles.close();
         prompts.abort();
         if (isCurrent()) await finishCheckpoint?.().catch(() => undefined);
       }
@@ -1763,6 +1768,7 @@ export class OrchestratorService implements OnModuleInit {
         });
       }
     } finally {
+      if (!replyMessage) await replyFiles.discard();
       await settleRun();
     }
   }

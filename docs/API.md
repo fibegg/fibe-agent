@@ -299,10 +299,12 @@ Every provider that supports MCP receives a built-in stdio server, `fibe-local` 
 | --- | --- | --- |
 | `ask_user` | yes | Open question; Chat shows a question card; returns `{ answer }` |
 | `confirm_action` | yes | Yes/no before a destructive action; returns `{ confirmed }` |
-| `show_image` | no | Render an image (`url` or `base64` + `mimeType`) |
+| `attach_file` | no | Snapshot a relative workspace `path` with optional plain-text `caption` into the current reply. |
 | `set_mode`, `get_mode` | no | Agent mode (`exploring`, `casting`, `overseeing`, `build`) |
 | `notify` | no | Toast (`info`, `success`, `warning`, `error`) |
 | `set_title` | no | Activity run title |
+
+Use `attach_file` for deliverables. Save files in the Agent workspace before calling the tool. Each turn accepts up to five files, 20 MiB each. For example, `{"path":"models/horse.glb","caption":"Chestnut horse"}`. The runtime requires an active scoped turn and assigns a new upload name each time. It returns the filename, type and size to the provider. No public links or inline binary data are needed. Images, self-contained uncompressed GLB 2.0 models and ordinary supported documents are accepted. Active HTML is excluded. On replies with files, `stream_end` includes the saved `messageId`, `body` and `attachments`. The same attachments are returned by message history. Clients can download the original even when they cannot preview it.
 
 Blocking calls time out after `ASK_USER_TIMEOUT_MS` (default 300000).
 
@@ -436,7 +438,7 @@ Each message is JSON with a `type` field.
 | `turn_progress` | Optional live plan and recent tool activity for one turn, keyed by `activityId`. |
 | `playground_changed` | Playground watcher changed. |
 | `model_updated`, `effort_updated`, `agent_mode_updated` | Shared runtime state changes. |
-| `ask_user_prompt`, `confirm_action_prompt`, `show_image`, `notify`, `set_title` | Local MCP tool events for the chat UI. |
+| `ask_user_prompt`, `confirm_action_prompt`, `notify`, `set_title` | Local MCP tool events for the chat UI. |
 | `conversation_reset`, `conversation_deleted` | Conversation lifecycle broadcasts. |
 
 Provider auth status payloads use `status: "authenticated"` or `status: "unauthenticated"`.

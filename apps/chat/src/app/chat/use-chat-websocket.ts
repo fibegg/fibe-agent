@@ -73,6 +73,7 @@ export function useChatWebSocket(
   onStreamEnd?: (
     usage?: { inputTokens: number; outputTokens: number },
     model?: string,
+    reply?: ServerMessage,
   ) => void,
   thinkingCallbacks?: ThinkingCallbacks,
   onPlaygroundChanged?: () => void,
@@ -363,6 +364,7 @@ export function useChatWebSocket(
         onStreamEndRef.current?.(
           usage,
           typeof d.model === 'string' ? d.model : undefined,
+          ...(d.attachments?.length ? [d] : []),
         );
         setState(CHAT_STATES.AUTHENTICATED);
       },
@@ -429,7 +431,6 @@ export function useChatWebSocket(
       confirm_action_prompt: forwardPrompt,
       [WS_EVENT.PROMPT_CLOSED]: forwardPrompt,
       [WS_EVENT.CONVERSATIONS_UPDATED]: (d) => onMessageRef.current?.(d),
-      show_image: (d) => onLocalToolEventRef.current?.(d),
       notify: (d) => onLocalToolEventRef.current?.(d),
       [WS_EVENT.PROVIDER_USAGE_UPDATED]: ({ providerUsage }) => {
         if (providerUsage !== null && providerUsage?.schema_version !== 1) return;

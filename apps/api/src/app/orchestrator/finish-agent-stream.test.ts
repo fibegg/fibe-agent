@@ -94,6 +94,21 @@ describe('finishAgentStream', () => {
     expect(addedMessages[0].text).toBe('The agent produced no visible output.');
   });
 
+  test('saved and live replies reference the same files, including file-only replies', () => {
+    const files = [
+      { storedFilename: 'a.glb', originalFilename: 'horse.glb', kind: 'document' as const, mediaType: 'model/gltf-binary' },
+      { storedFilename: 'b.png', originalFilename: 'side.png', kind: 'image' as const },
+    ];
+    const add = mock(() => ({id:'saved'}));
+    deps.messageStore.add = add as never;
+    const step = {id:'s', title:'Files', status:'processing' as const, timestamp:new Date()};
+    finishAgentStream({...deps,attachments:files}, '', 's', step);
+    expect(add).toHaveBeenCalledWith('assistant', 'Attached horse.glb, side.png', ['b.png'], expect.any(String), ['a.glb'], undefined, files, undefined, undefined);
+    expect(sent.find(event => event.type === WS_EVENT.STREAM_END)?.data).toMatchObject({
+      messageId:'saved', attachments:files, body:'Attached horse.glb, side.png',
+    });
+  });
+
   test('sends complete thinking step', () => {
     const step = { id: 's1', title: 'Working', status: 'processing' as const, timestamp: new Date(), details: 'info' };
     finishAgentStream(deps, 'ok', 's1', step);

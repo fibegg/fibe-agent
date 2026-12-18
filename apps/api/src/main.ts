@@ -91,7 +91,8 @@ if (process.env.FIBE_LOCAL_MCP_SERVER === '1') {
         directives: {
           frameAncestors: ancestors,
           scriptSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:', 'https:'],
+          imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
+          connectSrc: ["'self'", 'blob:'],
           ...(hasHttpFrameAncestor ? { upgradeInsecureRequests: null } : {}),
         },
       },

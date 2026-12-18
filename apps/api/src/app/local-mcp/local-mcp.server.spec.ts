@@ -51,7 +51,7 @@ interface JsonRpcResponse {
 const LOCAL_TOOL_NAMES = [
   'ask_user',
   'confirm_action',
-  'show_image',
+  'attach_file',
   'set_mode',
   'get_mode',
   'notify',
@@ -186,7 +186,7 @@ describe('local-mcp.server: JSON-RPC handler', () => {
     const names = tools.map((t) => t.name);
     expect(names).toContain('ask_user');
     expect(names).toContain('confirm_action');
-    expect(names).toContain('show_image');
+    expect(names).toContain('attach_file');
     expect(names).toContain('set_mode');
     expect(names).toContain('get_mode');
     expect(names).toContain('notify');

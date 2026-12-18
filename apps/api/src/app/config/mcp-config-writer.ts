@@ -296,6 +296,7 @@ function toTomlBlock(name: string, entry: McpServerEntry): string {
       `command = ${quotedTomlString(entry.command)}`,
       `args = [${argsQuoted}]`,
     ];
+    if (name === 'fibe-local') lines.push('env_vars = ["FIBE_CHAT_CONVERSATION_ID"]');
     if (entry.env && Object.keys(entry.env).length > 0) {
       const envParts = Object.entries(entry.env)
         .map(([k, v]) => `${k} = ${quotedTomlString(v)}`)

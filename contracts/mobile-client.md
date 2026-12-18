@@ -30,6 +30,8 @@ Successful receipts are persisted on existing user messages for as long as that 
 
 ## Uploads and history
 
+Assistant replies can also carry `attachments`. These use the existing conversation upload endpoint. Render an inline viewer for `mediaType: "model/gltf-binary"`, an image for `kind: "image"`, and a named file otherwise. Optional `caption` is plain text. An attachment-bearing `stream_end` adds `messageId`, `body` and `attachments` to the live event. Reconnecting clients should load the saved row. Preserve each reply independently.
+
 `POST /api/uploads?conversationId=<id>` multipart file: existing `{ filename }` plus `{ storedFilename, originalFilename, mediaType, size, kind }`, where `kind` is `image` or `document` and `size` is bytes. Existing type policy and 20 MiB limit remain: blocked types are 400 `Unsupported or blocked file type`; oversized multipart files return 413 `{ "statusCode": 413, "message": "FST_REQ_FILE_TOO_LARGE", "error": "PayloadTooLargeException" }`. Download via authenticated `GET /api/uploads/:filename?conversationId=<id>`.
 
 A request with an invalid schema can return this 400 response.

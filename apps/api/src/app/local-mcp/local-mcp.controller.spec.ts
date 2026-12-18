@@ -85,14 +85,14 @@ describe('LocalMcpController', () => {
     const { handler, svc } = makeController();
     const body: LocalToolCallRequest = {
       requestId: 'r4',
-      tool: LOCAL_TOOL.SHOW_IMAGE,
-      args: { url: 'https://img.example.com/x.png', caption: 'Test' },
+      tool: LOCAL_TOOL.ATTACH_FILE,
+      args: { path: 'x.png', caption: 'Test' },
     };
     await handler(body);
     expect(svc.handleToolCall).toHaveBeenCalledWith(
       expect.objectContaining({
-        tool: LOCAL_TOOL.SHOW_IMAGE,
-        args: expect.objectContaining({ url: 'https://img.example.com/x.png' }),
+        tool: LOCAL_TOOL.ATTACH_FILE,
+        args: expect.objectContaining({ path: 'x.png' }),
       }),
     );
   });

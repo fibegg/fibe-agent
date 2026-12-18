@@ -1,3 +1,4 @@
+import type { ServerMessage } from './chat-state';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export interface UseChatStreamingProps {
@@ -5,7 +6,8 @@ export interface UseChatStreamingProps {
     finalText: string,
     usage?: { inputTokens: number; outputTokens: number },
     model?: string,
-    streamModel?: string | null
+    streamModel?: string | null,
+    reply?: ServerMessage,
   ) => void;
   resetForNewStream: (data?: { model?: string }) => void;
   persistenceKey?: string | null;
@@ -118,10 +120,11 @@ export function useChatStreaming({
   const handleStreamEnd = useCallback(
     (
       usage?: { inputTokens: number; outputTokens: number },
-      model?: string
+      model?: string,
+      reply?: ServerMessage,
     ) => {
       writePersistedDraft(draftStorageKey, '');
-      onStreamEndCallback(finalTextRef.current, usage, model, streamModelRef.current);
+      onStreamEndCallback(finalTextRef.current, usage, model, streamModelRef.current, ...(reply ? [reply] : []));
     },
     [draftStorageKey, onStreamEndCallback]
   );

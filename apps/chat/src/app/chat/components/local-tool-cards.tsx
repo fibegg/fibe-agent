@@ -189,45 +189,6 @@ export function ConfirmCard({
   );
 }
 
-export interface ShowImageCardProps {
-  url?: string | null;
-  base64?: string | null;
-  mimeType?: string;
-  caption?: string;
-}
-
-export function ShowImageCard({
-  url,
-  base64,
-  mimeType = 'image/png',
-  caption,
-}: ShowImageCardProps) {
-  const t = useT();
-  const src = url ?? (base64 ? `data:${mimeType};base64,${base64}` : null);
-  if (!src) return null;
-
-  return (
-    <div className="my-3 flex gap-2 sm:gap-3">
-      <div className="flex-shrink-0 size-7 sm:size-8" aria-hidden />
-      <div className="flex-1 min-w-0">
-        <div className="rounded-2xl rounded-tl-sm border border-border bg-background px-4 py-3 inline-flex flex-col gap-2 max-w-sm">
-          <img
-            src={src}
-            alt={caption ?? t('localTools.agentImage')}
-            className="max-w-full max-h-72 rounded-lg object-contain bg-black/10"
-            loading="lazy"
-          />
-          {caption && (
-            <p className="text-xs text-muted-foreground leading-snug">
-              {caption}
-            </p>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 const LEVEL_STYLES: Record<string, string> = {
   info: 'bg-sky-500/15 border-sky-500/40 text-sky-300',
   success: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',

@@ -22,42 +22,18 @@ describe('LocalMcpService', () => {
     delete process.env['ASK_USER_TIMEOUT_MS'];
   });
 
-  test('show_image (url) emits SHOW_IMAGE and resolves { ok: true }', async () => {
+  test('attach_file binds to one live conversation and never broadcasts the bytes', async () => {
     const { svc, events } = makeService();
-    const res = await svc.handleToolCall({
-      requestId: 'r1',
-      tool: LOCAL_TOOL.SHOW_IMAGE,
-      args: { url: 'https://example.com/img.png', caption: 'Hello' },
-    });
-    expect(res.ok).toBe(true);
-    expect(res.result).toEqual({ ok: true });
-    const ev = events.find((e) => e.type === WS_EVENT.SHOW_IMAGE);
-    expect(ev?.data['url']).toBe('https://example.com/img.png');
-    expect(ev?.data['caption']).toBe('Hello');
-  });
-
-  test('show_image without url/base64 returns error', async () => {
-    const { svc } = makeService();
-    const res = await svc.handleToolCall({
-      requestId: 'r2',
-      tool: LOCAL_TOOL.SHOW_IMAGE,
-      args: {},
-    });
-    expect(res.ok).toBe(false);
-    expect(res.error).toMatch(/url or base64/);
-  });
-
-  test('show_image with base64 emits correct mimeType default', async () => {
-    const { svc, events } = makeService();
-    const res = await svc.handleToolCall({
-      requestId: 'r3',
-      tool: LOCAL_TOOL.SHOW_IMAGE,
-      args: { base64: 'abc123' },
-    });
-    expect(res.ok).toBe(true);
-    const ev = events.find((e) => e.type === WS_EVENT.SHOW_IMAGE);
-    expect(ev?.data['mimeType']).toBe('image/png');
-    expect(ev?.data['base64']).toBe('abc123');
+    const call = (conversationId?: string, args: Record<string, unknown> = { path: 'horse.glb', caption: 'Horse' }) =>
+      svc.handleToolCall({ requestId: 'r', tool: LOCAL_TOOL.ATTACH_FILE, args, conversationId });
+    const close = svc.bindAttachments('a', async (file, caption) => ({ file, caption }));
+    expect((await call('a')).result).toEqual({ file: 'horse.glb', caption: 'Horse' });
+    expect((await call()).ok).toBe(false);
+    expect((await call('b')).ok).toBe(false);
+    expect((await call('a', { url: 'https://example.com' })).ok).toBe(false);
+    close();
+    expect((await call('a')).ok).toBe(false);
+    expect(events).toHaveLength(0);
   });
 
   test('notify emits NOTIFY event', async () => {

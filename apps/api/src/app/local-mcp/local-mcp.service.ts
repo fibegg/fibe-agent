@@ -167,14 +167,14 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
           conversationId,
         );
 
-      case LOCAL_TOOL.SHOW_IMAGE:
-        return this.showImage(
-          str('url'),
-          str('base64'),
-          str('mimeType'),
-          str('caption'),
-          conversationId,
-        );
+      case LOCAL_TOOL.ATTACH_FILE: {
+        const attach = conversationId && this.attachmentTurns.get(conversationId);
+        if (!attach) throw new Error('No active reply for this conversation');
+        if (typeof args.path !== 'string' || (args.caption !== undefined && typeof args.caption !== 'string')) {
+          throw new Error('Expected a workspace path and an optional caption');
+        }
+        return attach(args.path, args.caption);
+      }
 
       case LOCAL_TOOL.NOTIFY:
         return this.emit(
@@ -287,28 +287,14 @@ export class LocalMcpService implements OnModuleInit, OnModuleDestroy {
     return reply;
   }
 
-  private showImage(
-    url?: string,
-    base64?: string,
-    mimeType?: string,
-    caption?: string,
-    conversationId?: string,
-  ): Promise<{ ok: true }> {
-    if (!url && !base64) {
-      return Promise.reject(
-        new Error('show_image: either url or base64 must be provided'),
-      );
-    }
-    return this.emit(
-      WS_EVENT.SHOW_IMAGE,
-      {
-        url: url ?? null,
-        base64: base64 ?? null,
-        mimeType: mimeType ?? 'image/png',
-        caption: caption ?? '',
-      },
-      conversationId,
-    );
+  private readonly attachmentTurns = new Map<string, (path: string, caption?: string) => Promise<unknown>>();
+
+  bindAttachments(id: string, attach: (path: string, caption?: string) => Promise<unknown>) {
+    if (this.attachmentTurns.has(id)) throw new Error('A reply is already running');
+    this.attachmentTurns.set(id, attach);
+    return () => {
+      if (this.attachmentTurns.get(id) === attach) this.attachmentTurns.delete(id);
+    };
   }
 
   /** Fire-and-forget: emit an event and immediately resolve { ok: true }. */

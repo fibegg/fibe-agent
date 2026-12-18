@@ -61,8 +61,6 @@ export const WS_EVENT = {
   CONFIRM_ACTION_PROMPT: 'confirm_action_prompt',
   PROMPT_CLOSED: 'prompt_closed',
   CONVERSATIONS_UPDATED: 'conversations_updated',
-  /** Agent is showing an image inline in the chat thread. */
-  SHOW_IMAGE: 'show_image',
   /** Agent sends a non-blocking notification/toast. */
   NOTIFY: 'notify',
   SET_TITLE: 'set_title',

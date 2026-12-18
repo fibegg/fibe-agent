@@ -165,9 +165,7 @@ export interface ServerMessage {
   placeholder?: string;
   confirmLabel?: string;
   cancelLabel?: string;
-  base64?: string;
-  mimeType?: string;
-  caption?: string;
+  messageId?: string;
   level?: string;
   /** Included in the conversation_reset event payload. */
   resetAt?: string;

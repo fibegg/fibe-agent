@@ -48,6 +48,7 @@ export interface StoredActivityEntry {
 }
 
 export interface AttachmentMetadata {
+  caption?: string;
   storedFilename: string;
   originalFilename: string;
   mediaType?: string;

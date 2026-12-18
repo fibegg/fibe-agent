@@ -1,0 +1,9 @@
+import { build } from 'esbuild';
+import { readFile, writeFile } from 'node:fs/promises';
+
+const result = await build({entryPoints:['viewer.js'], bundle:true, write:false, minify:true, format:'iife', target:'es2022',legalComments:'inline'});
+const license = await readFile('node_modules/three/LICENSE','utf8');
+const page = (await readFile('template.html','utf8')).replace('/* BUNDLE */', () =>
+  '/*\n'+license+'*/\n'+result.outputFiles[0].text.replaceAll('\t','  ').replace(/[ \t]+$/gm,'').replaceAll('</script', '<\\/script'));
+if(page.split('__FIBE_MODEL__').length!==2) throw Error('Missing model parameter');
+await writeFile('../../apps/chat/src/app/chat/ModelPreview.html',page);

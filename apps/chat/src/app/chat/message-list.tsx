@@ -1,3 +1,4 @@
+import { ModelPreview } from './model-preview';
 import type { AttachmentMetadata } from '@shared/types';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -624,6 +625,21 @@ const MessageRow = memo(
                     cacheKey={msg.id ? `assistant-${msg.id}` : undefined}
                   />
                 )}
+                {msg.attachments?.map(file => {
+                  const src = getUploadSrc(file.storedFilename, conversationId);
+                  return <figure key={file.storedFilename} className="my-3 max-w-xl">
+                    {file.mediaType === 'model/gltf-binary' ?
+                      <ModelPreview file={file} conversationId={conversationId} /> :
+                      file.kind === 'image' ?
+                        <img src={src} loading="lazy" alt={file.caption || file.originalFilename} className="max-h-96 max-w-full rounded-xl object-contain" /> : null}
+                    <figcaption className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                      <a className="inline-flex items-center gap-1 break-all underline" href={src} download={file.originalFilename}>
+                        <FileIcon pathOrName={file.originalFilename} className="size-4" />{file.originalFilename}
+                      </a>
+                      {file.caption && <span>{file.caption}</span>}
+                    </figcaption>
+                  </figure>;
+                })}
                 {isNoOutput && onRetry && (
                   <button
                     type="button"
@@ -702,6 +718,7 @@ const MessageRow = memo(
   (prev, next) => {
     if (
       prev.msg !== next.msg ||
+      prev.conversationId !== next.conversationId ||
       prev.maxWidthClass !== next.maxWidthClass ||
       prev.onRetry !== next.onRetry ||
       prev.isNoOutput !== next.isNoOutput ||

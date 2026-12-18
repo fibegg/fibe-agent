@@ -106,30 +106,17 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
-    name: LOCAL_TOOL.SHOW_IMAGE,
+    name: LOCAL_TOOL.ATTACH_FILE,
     description:
-      'Display an image inline in the chat thread. ' +
-      'Returns { ok: true }. Non-blocking \u2014 does not wait for acknowledgement.',
+      'Attach a completed workspace file to your current reply. Use this for deliverables, including images, PDF and interactive self-contained GLB 2.0 models. Save the file first. Up to five files, 20 MiB each. Each revision is a separate snapshot.',
     inputSchema: {
       type: 'object',
       properties: {
-        url: {
-          type: 'string',
-          description: 'Public URL of the image to display.',
-        },
-        base64: {
-          type: 'string',
-          description: 'Base64-encoded image data (alternative to url).',
-        },
-        mimeType: {
-          type: 'string',
-          description: 'MIME type when using base64, e.g. image/png.',
-        },
-        caption: {
-          type: 'string',
-          description: 'Optional caption shown below the image.',
-        },
+        path: { type: 'string', description: 'Relative file path in your working directory. No URLs or data.' },
+        caption: { type: 'string', maxLength: 500, description: 'Optional plain text description.' },
       },
+      required: ['path'],
+      additionalProperties: false,
     },
   },
   {
@@ -207,7 +194,7 @@ async function callLocalApi(
       requestId,
       tool,
       args,
-      ...(tool === LOCAL_TOOL.ASK_USER && args.questions && process.env.FIBE_CHAT_CONVERSATION_ID
+      ...((tool === LOCAL_TOOL.ATTACH_FILE || (tool === LOCAL_TOOL.ASK_USER && args.questions)) && process.env.FIBE_CHAT_CONVERSATION_ID
         ? { conversationId: process.env.FIBE_CHAT_CONVERSATION_ID }
         : CONVERSATION_ID ? { conversationId: CONVERSATION_ID } : {}),
     }),

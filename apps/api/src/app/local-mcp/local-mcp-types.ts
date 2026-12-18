@@ -22,7 +22,7 @@ export const LOCAL_MCP_SERVER_NAME = 'fibe-agent-local';
 export const LOCAL_TOOL = {
   ASK_USER: 'ask_user',
   CONFIRM_ACTION: 'confirm_action',
-  SHOW_IMAGE: 'show_image',
+  ATTACH_FILE: 'attach_file',
   SET_MODE: 'set_mode',
   GET_MODE: 'get_mode',
   NOTIFY: 'notify',
