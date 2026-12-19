@@ -67,6 +67,39 @@ describe('FibeSyncService', () => {
     process.env.FIBE_SYNC_ENABLED = envBackup.FIBE_SYNC_ENABLED;
   });
 
+  test('mobile events contain only references and retry in order independently of message sync', async () => {
+    mockConfig.getFibeApiUrl = () => 'https://fibe.test';
+    mockConfig.getFibeApiKey = () => 'fixture-fibe-key';
+    mockConfig.getFibeAgentId = () => 'agent-1';
+    const originalFetch = globalThis.fetch;
+    let first = true;
+    const calls = mock(async () => {
+      const status = first ? 503 : 204;
+      first = false;
+      return new Response(null, { status });
+    });
+    globalThis.fetch = calls as unknown as typeof fetch;
+    const service = new FibeSyncService(mockConfig as never);
+    try {
+      service.notifyMobile('working', 'chat');
+      service.notifyMobile('reply_ready', 'chat', 'answer-id');
+      await elapse(100);
+      expect(calls).toHaveBeenCalledTimes(3);
+      expect(calls).toHaveBeenCalledWith('https://fibe.test/api/agents/agent-1/mobile-push',
+        expect.objectContaining({ method: 'PUT', redirect: 'error' }));
+      const [firstBody, retry, reply] = sentBodies(calls);
+      expect(retry).toBe(firstBody);
+      expect(JSON.parse(firstBody).kind).toBe('working');
+      expect(JSON.parse(reply)).toEqual({
+        conversation_id: 'chat', kind: 'reply_ready', message_id: 'answer-id',
+        event_id: expect.any(String), occurred_at: expect.any(Number),
+      });
+    } finally {
+      service.onModuleDestroy();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test('pushes the provider usage envelope and sends a newer credential clear after an in-flight PUT', async () => {
     mockConfig.isFibeSyncEnabled = () => true;
     mockConfig.getFibeApiUrl = () => 'https://fibe.test';

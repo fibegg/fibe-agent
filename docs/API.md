@@ -582,3 +582,17 @@ Uploads preserve original filename, media type and byte size in `<storedFilename
 Public `GET /api/runtime-config` adds `lockChatModel: boolean`, computed with the existing `truthy(process.env.LOCK_CHAT_MODEL)` helper (`1`, `true`, `yes`, ignoring surrounding whitespace/case; absent/other values are false). Native clients disable model selection when true and accept an absent field from older runtimes. Existing response fields remain unchanged.
 
 Model options remain the existing authenticated `GET /api/model-options` string list. Current model and selection use unchanged WebSocket `get_model`, `set_model` `{ model }`, and `model_updated`. Effort choices are the fixed shared `EFFORT_OPTIONS`: `low`, `medium`, `high`, `xhigh`, `max`; use the existing `get_effort`, `set_effort` `{ effort }`, and `effort_updated`, as web chat does. No new effort/model option schema is introduced. The existing request-conflict error remains `REQUEST_ID_CONFLICT` (Contract mapping for logical `request_conflict`). Live processing/finalization fields also retain existing semantics; only sequencing fields are additive.
+
+### Mobile notifications
+
+When connected to a Fibe installation, the Agent sends authenticated
+`PUT /api/agents/{id}/mobile-push` callbacks for queued, working, input needed,
+approval needed, reply ready, failed, stopped and idle transitions. The callbacks
+contain an event ID, event time, conversation ID and optionally a saved message
+ID. They carry no prompts, replies, files, tool arguments or credentials from the
+conversation. They are independent of transcript synchronization.
+
+The installation checks its notification switch and each user's current access
+before it queues delivery to enrolled devices. The app retrieves details from
+the installation when opened. Callbacks run asynchronously and retry a transient
+failure once. Older installations can ignore them.

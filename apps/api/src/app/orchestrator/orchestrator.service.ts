@@ -197,6 +197,11 @@ export class OrchestratorService implements OnModuleInit {
       const conversationId =
         typeof data.conversationId === 'string' ? data.conversationId : null;
       if (conversationId) {
+        if (event.type === WS_EVENT.ASK_USER_PROMPT || event.type === WS_EVENT.CONFIRM_ACTION_PROMPT) {
+          this.fibeSync.notifyMobile?.(event.type === WS_EVENT.ASK_USER_PROMPT ? 'input_needed' : 'approval_needed', conversationId);
+        } else if (event.type === WS_EVENT.PROMPT_CLOSED && !this.localMcp.pendingPrompts(conversationId).length) {
+          this.fibeSync.notifyMobile?.(this.sessionRegistry.processingForConversation(conversationId) ? 'working' : 'idle', conversationId);
+        }
         this.sessionRegistry.broadcastToConversation(
           conversationId,
           event.type,
@@ -1413,6 +1418,7 @@ export class OrchestratorService implements OnModuleInit {
     const usageGeneration = this.providerUsage?.getGeneration();
     let requestState: 'completed' | 'failed' = 'completed';
     let replyMessage: StoredMessage | undefined;
+    let interrupted = false;
     let accumulated = '';
     let rawReply = '';
     const settleRun = async () => {
@@ -1452,6 +1458,9 @@ export class OrchestratorService implements OnModuleInit {
         if (afterFlush) await afterFlush;
         if (isCurrent()) {
           this.conversationManager.clearTurnMarker(ctx.conversationId);
+          const outcome = interrupted ? 'stopped' : requestState === 'failed' ? 'failed' :
+            replyMessage ? 'reply_ready' : 'idle';
+          this.fibeSync.notifyMobile?.(outcome, ctx.conversationId, replyMessage?.id);
           if (streamEnd) this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.STREAM_END, streamEnd);
         }
       } catch (error) {
@@ -1568,6 +1577,7 @@ export class OrchestratorService implements OnModuleInit {
         WS_EVENT.STREAM_START,
         { model, startedAt: streamStartedAt },
       );
+      this.fibeSync.notifyMobile?.('working', ctx.conversationId);
       const streamStartEntry: StoredStoryEntry = {
         id: randomUUID(),
         type: 'stream_start',
@@ -1704,6 +1714,7 @@ export class OrchestratorService implements OnModuleInit {
       const raw = err instanceof Error ? err.message : String(err);
       this.providerUsage?.recordQuotaFailure(raw, usageGeneration);
       if (raw === INTERRUPTED_MESSAGE) {
+        interrupted = true;
         finalizePlainText();
         if (accumulated.trim()) {
           replyMessage = finishAgentStream(
@@ -1991,6 +2002,9 @@ export class OrchestratorService implements OnModuleInit {
 
   private emitQueueUpdate(ctx: SessionContext, removedMessageId?: string): void {
     const live = this.sessionRegistry.liveConversationState(ctx.conversationId);
+    if (!live.isProcessing) {
+      this.fibeSync.notifyMobile?.(live.queuedTurns ? 'queued' : 'idle', ctx.conversationId);
+    }
     this.sessionRegistry.broadcastToConversation(ctx.conversationId, WS_EVENT.QUEUE_UPDATED, {
       queue: live.queue, queuedTurns: live.queuedTurns,
       ...(removedMessageId ? { removedMessageId } : {}),

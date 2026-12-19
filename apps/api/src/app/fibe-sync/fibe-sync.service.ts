@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ProviderUsageSnapshot } from '@shared/types';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '../config/config.service';
@@ -11,6 +12,8 @@ import {
   type SyncBatch,
 } from './fibe-sync-batches';
 
+type MobileEvent = 'reply_ready' | 'input_needed' | 'approval_needed' | 'failed' |
+  'working' | 'queued' | 'stopped' | 'idle';
 type SyncType = 'messages' | 'activity' | 'provider_traffic';
 type PutOutcome = 'ok' | 'unauthorized' | 'refused' | 'failed';
 
@@ -65,6 +68,45 @@ export class FibeSyncService {
     private readonly config: ConfigService,
     @Optional() private readonly settingsStore?: FibeSyncSettingsStoreService,
   ) {}
+
+  // The installation owns consent, recipients, and delivery. Never pass model or chat content.
+  private readonly mobileTails = new Map<string, Promise<void>>();
+  private mobilePending = 0;
+
+  notifyMobile(kind: MobileEvent, conversationId: string, messageId?: string): void {
+    if (this.stopped || !conversationId || this.mobilePending >= 128) return;
+    const apiUrl = this.config.getFibeApiUrl();
+    const apiKey = this.config.getFibeApiKey();
+    const agentId = this.config.getFibeAgentId();
+    if (!apiUrl || !apiKey || !agentId) return;
+    const url = `${apiUrl}/api/agents/${encodeURIComponent(agentId)}/mobile-push`;
+    const body = JSON.stringify({
+      kind, conversation_id: conversationId, event_id: randomUUID(),
+      occurred_at: Math.floor(Date.now() / 1000), message_id: messageId,
+    });
+    const owner = this.config.getFibeOwnerProofHeaders?.();
+    const publish = async () => {
+      if (this.stopped) return;
+      await this.withRequest(async signal => {
+        const response = await fetch(url, {
+          method: 'PUT', redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          headers: { ...owner, 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body,
+        });
+        await response.body?.cancel();
+        if (response.status === 429 || response.status >= 500) throw new Error('Temporary failure');
+      });
+    };
+    // Preserve turn order without putting the installation on the provider's critical path.
+    const prior = this.mobileTails.get(conversationId) ?? Promise.resolve();
+    this.mobilePending++;
+    const tail = prior.then(publish).catch(publish).catch(() => undefined).finally(() => {
+      this.mobilePending--;
+      if (this.mobileTails.get(conversationId) === tail) this.mobileTails.delete(conversationId);
+    });
+    this.mobileTails.set(conversationId, tail);
+  }
 
   syncMessages(getContent: () => string, conversationId?: string): void {
     this.scheduleSync('messages', getContent, conversationId);

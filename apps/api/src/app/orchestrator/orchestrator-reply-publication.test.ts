@@ -47,9 +47,10 @@ function startRuntime(dir: string, deliverFile = false) {
       },
     }),
   } as never, conversations);
+  const events: unknown[][] = [];
   const orchestrator = new OrchestratorService(
     model, effort, config, sessions, uploads,
-    { syncMessages: () => undefined, syncActivity: () => undefined } as never,
+    { syncMessages: () => undefined, syncActivity: () => undefined, notifyMobile: (...args: unknown[]) => events.push(args) } as never,
     { injectModeHint: (text: string) => text, buildFullPrompt: async (text: string) => text } as never,
     mode, localMcp, conversations,
   );
@@ -59,6 +60,7 @@ function startRuntime(dir: string, deliverFile = false) {
     return messageStore.all().filter(message => message.role === 'assistant' && message.body === body).at(-1);
   };
   return {
+    events,
     messageStore,
     uploads,
     async send(requestId: string, generation: string, text: string) {
@@ -105,6 +107,8 @@ test('an API reply and a later web revision keep distinct GLBs after reopening t
     const revision = glb({ extras: { revision: 2 } });
     writeFileSync(source, original);
     await runtime.send('ab999999-1111-4111-8111-111111111111', runtime.messageStore.deliveryGeneration(), 'make a horse');
+    const saved = runtime.messageStore.all().find(message => message.role === 'assistant');
+    expect(runtime.events).toEqual([['working', 'default'], ['reply_ready', 'default', saved?.id]]);
     writeFileSync(source, revision);
     await runtime.sendWeb('add a blanket');
     await runtime.close();
