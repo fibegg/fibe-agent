@@ -312,6 +312,7 @@ export function ChatPage() {
   const compactMode = simplicateMode;
   const canShowDiff = playgroundStats.hasGitRepo;
   const drawerOpen = terminalOpen || cliOpen || (canShowDiff && diffOpen);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const openServicePreview = useCallback(
     (service?: PlaygroundPreviewService) => {
       setViewingFile(null);
@@ -1540,7 +1541,7 @@ export function ChatPage() {
             sessionTokenUsage={sessionTokenUsage}
             width={rightResize.width}
             isDraggingResize={rightResize.isDragging}
-            hideToggle={drawerOpen}
+            hideToggle={drawerOpen || headerMenuOpen}
             panelRef={rightResize.panelRef}
             onResizeStart={rightResize.startResize}
           />
@@ -1602,6 +1603,7 @@ export function ChatPage() {
               onToggleTonyStarkMode={handleToggleTonyStarkMode}
               simplicateMode={simplicateMode}
               onSimplicateModeChange={handleSimplicateModeChange}
+              onMoreActionsOpenChange={setHeaderMenuOpen}
               onResetConversation={
                 !anyProcessing
                   ? () => send({ action: WS_ACTION.RESET_CONVERSATION })

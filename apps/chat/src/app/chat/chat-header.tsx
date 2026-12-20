@@ -82,6 +82,7 @@ export interface ChatHeaderProps {
   onToggleTonyStarkMode?: () => void;
   simplicateMode?: boolean;
   onSimplicateModeChange?: (enabled: boolean) => void;
+  onMoreActionsOpenChange?: (open: boolean) => void;
   onOpenFileBrowser?: () => void;
   currentEffort?: string;
   onEffortSelect?: (effort: string) => void;
@@ -162,6 +163,7 @@ export function ChatHeader({
   onToggleTonyStarkMode,
   simplicateMode = false,
   onSimplicateModeChange,
+  onMoreActionsOpenChange,
   currentEffort = 'max',
   onEffortSelect,
   showModelSelector = false,
@@ -405,6 +407,7 @@ export function ChatHeader({
               simplicateMode={simplicateMode}
               onSimplicateModeChange={onSimplicateModeChange}
               onResetConversation={onResetConversation}
+              onOpenChange={onMoreActionsOpenChange}
             />
           </div>
         </div>

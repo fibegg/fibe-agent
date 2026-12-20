@@ -293,6 +293,7 @@ export interface MoreActionsMenuProps {
   onSimplicateModeChange?: (enabled: boolean) => void;
   sessionActions?: {fork?: () => void; compact?: () => void};
   onResetConversation?: () => void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function MoreActionsMenu({
@@ -315,11 +316,18 @@ export function MoreActionsMenu({
   onSimplicateModeChange,
   sessionActions,
   onResetConversation,
+  onOpenChange,
 }: MoreActionsMenuProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [panelRect, setPanelRect] = useState<FloatingPanelRect | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open || !onOpenChange) return;
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [open, onOpenChange]);
 
   const updateRect = useCallback(() => {
     const trigger = triggerRef.current;
