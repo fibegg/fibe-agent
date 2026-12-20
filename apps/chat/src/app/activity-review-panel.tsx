@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { CountUpNumber } from './count-up-number';
 import {
   getActivityIcon,
@@ -425,8 +425,12 @@ export function ActivityStoryDetailPanel({
   }, [isFollowing, liveResponseText]);
   return (
     <main
-      className="flex-1 min-w-0 overflow-y-auto flex flex-col bg-transparent"
-      style={{ minWidth: MAIN_CONTENT_MIN_WIDTH_PX }}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-transparent md:min-w-[var(--activity-main-min-width)]"
+      style={
+        {
+          '--activity-main-min-width': `${MAIN_CONTENT_MIN_WIDTH_PX}px`,
+        } as CSSProperties
+      }
     >
       <div
         className="flex flex-col border-b border-border/50 shrink-0 min-w-0 px-4 py-3"

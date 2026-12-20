@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { ArrowLeft, Loader2, Search, Settings, X } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
@@ -90,10 +91,15 @@ export function ActivityReviewPage() {
 
   return (
     <div className="flex h-screen w-full min-h-0 flex-col overflow-hidden bg-background">
-      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+      {/* Phones stack the story list above the detail; md+ keeps them side by side. */}
+      <div className="flex-1 flex min-h-0 min-w-0 flex-col overflow-hidden md:flex-row">
         <aside
-          className="flex flex-col flex-shrink-0 bg-background border-r border-primary/20 transition-all duration-300 overflow-hidden"
-          style={{ width: RIGHT_SIDEBAR_WIDTH_PX, minWidth: 0 }}
+          className="flex max-h-[45%] w-full min-w-0 shrink-0 flex-col overflow-hidden border-b border-primary/20 bg-background transition-all duration-300 md:max-h-none md:w-[var(--activity-aside-width)] md:border-b-0 md:border-r"
+          style={
+            {
+              '--activity-aside-width': `${RIGHT_SIDEBAR_WIDTH_PX}px`,
+            } as CSSProperties
+          }
         >
           {/* Header: nav + settings/theme + search */}
           <div
