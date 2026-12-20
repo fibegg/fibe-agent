@@ -59,7 +59,7 @@ describe('FileViewerPanel', () => {
     });
 
     expect(screen.getAllByText(mockContent).length).toBeGreaterThan(0);
-    expect(screen.getByText(/1 lines/)).toBeTruthy();
+    expect(screen.getByText('1 line')).toBeTruthy();
   });
 
   it('handles 404 error correctly', async () => {
