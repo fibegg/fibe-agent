@@ -239,6 +239,42 @@ describe('loginWithPassword', () => {
     expect(result.error).toBe('Bad credentials');
   });
 
+  it('prefers the server message over the exception name', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({
+        message: 'Invalid password',
+        error: 'UnauthorizedException',
+        statusCode: 401,
+      }),
+    }));
+
+    const result = await loginWithPassword('wrong');
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Invalid password');
+  });
+
+  it('uses the first message of an array', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({ message: ['password is required', 'other'] }),
+    }));
+
+    const result = await loginWithPassword('');
+    expect(result.error).toBe('password is required');
+  });
+
+  it('never surfaces a bare exception name', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({ error: 'UnauthorizedException' }),
+    }));
+
+    const result = await loginWithPassword('wrong');
+    expect(result.success).toBe(false);
+    expect(result.error).toBeUndefined();
+  });
+
   it('returns success: false on network error', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
 

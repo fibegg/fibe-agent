@@ -82,6 +82,28 @@ export function getAuthTokenForRequest(): string {
   return t === NO_PASSWORD_SENTINEL ? '' : t;
 }
 
+const EXCEPTION_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*Exception$/;
+
+function firstText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() || undefined;
+  if (Array.isArray(value)) {
+    return value.map(firstText).find((item): item is string => !!item);
+  }
+  return undefined;
+}
+
+/** Picks a reader-facing login error, never a server exception class name. */
+export function loginErrorMessage(data: {
+  message?: unknown;
+  error?: unknown;
+}): string | undefined {
+  const message = firstText(data.message);
+  if (message && !EXCEPTION_NAME_PATTERN.test(message)) return message;
+  const error = firstText(data.error);
+  if (error && !EXCEPTION_NAME_PATTERN.test(error)) return error;
+  return undefined;
+}
+
 export async function loginWithPassword(
   password: string
 ): Promise<{ success: boolean; error?: string }> {
@@ -94,13 +116,14 @@ export async function loginWithPassword(
     const data = (await res.json()) as {
       success?: boolean;
       token?: string;
-      error?: string;
+      error?: unknown;
+      message?: unknown;
     };
     if (res.ok && data.success) {
       setToken(data.token ?? '');
       return { success: true };
     }
-    return { success: false, error: data.error };
+    return { success: false, error: loginErrorMessage(data) };
   } catch {
     return { success: false, error: 'Connection error. Please try again.' };
   }
