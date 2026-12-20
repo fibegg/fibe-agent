@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/github/package-json/v/fibegg/fibe-agent" alt="Version" />
   <a href="https://bun.sh"><img src="https://img.shields.io/badge/bun-1.4.2-000?logo=bun&logoColor=white" alt="Bun" /></a>
-  <a href="https://nx.dev"><img src="https://img.shields.io/badge/Nx-22-143055?logo=nx&logoColor=white" alt="Nx" /></a>
+  <a href="https://nx.dev"><img src="https://img.shields.io/badge/Nx-23-143055?logo=nx&logoColor=white" alt="Nx" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT" />
 </p>
 
@@ -78,6 +78,7 @@ flowchart LR
 
   subgraph Providers ["Agent Providers"]
     Gemini["Gemini CLI"]
+    Antigravity["Antigravity"]
     Claude["Claude Code"]
     Codex["OpenAI Codex"]
     Pi["Pi RPC"]
@@ -94,6 +95,7 @@ flowchart LR
   REST --> Orch
   Orch --> Strategies
   Strategies --> Gemini
+  Strategies --> Antigravity
   Strategies --> Claude
   Strategies --> Codex
   Strategies --> Pi
@@ -113,7 +115,7 @@ API_URL=http://localhost:3000 bunx nx serve chat # Chat against an API on anothe
 
 Chat's Vite server proxies `/api` and `/ws` to the API. For password protection set `agentPassword` in `fibe.yml` or `FIBE_SETTINGS_JSON`; `AGENT_PASSWORD` alone does not enable authentication.
 
-Fibe containers receive one built-in local stdio MCP entry through `MCP_CONFIG_JSON` (`fibe mcp serve --yolo` with `FIBE_API_KEY` and `FIBE_DOMAIN`), which keeps the bundled CLI and MCP tools aligned without a daemon. Expose Fibe only once per environment to avoid duplicate tools.
+Fibe containers receive one built-in `fibe` MCP entry through `MCP_CONFIG_JSON` (`--tools agent` / `FIBE_MCP_TOOL_PROFILE=agent` with `FIBE_API_KEY` and `FIBE_DOMAIN`). `FibeMcpDaemonService` supervises one persistent loopback Streamable HTTP `fibe mcp serve` daemon per container and rewrites supported provider configs to Streamable HTTP, falling back cleanly to stdio if the daemon cannot start. Expose Fibe only once per environment to avoid duplicate tools.
 
 ## Documentation
 

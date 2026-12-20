@@ -1,6 +1,6 @@
 # Provider runtime contracts
 
-Checked on 2026-09-30 against official documentation and the installed Linux CLIs (pins in
+Checked on 2026-12-19 against official documentation and the installed Linux CLIs (pins in
 `docs/runtime-tools.md`). Example `cliVersion` values select the FIBE CLI used by
 MCP tools, not provider CLIs.
 
@@ -83,12 +83,17 @@ account-dependent; the maintained Rails fallback lists `gpt-6.1-sol`,
 `gpt-6-astra` and `gpt-6-luna`, with Sol first. Explicit saved model choices and
 administrator configuration retain precedence.
 
-The example pins CLI 0.159.3 and uses root-level `model` in `config.toml`.
-The headless client keeps `approvalPolicy: "never"` and full access. It answers
-native user-input requests with an empty answer map and cancels native MCP
-elicitation. Unsupported server requests receive a JSON-RPC method-not-found
-error immediately. The separate Fibe Chat question and confirmation tools
-continue to accept replies from connected clients.
+The example pins CLI 0.178.0 and uses root-level `model` in `config.toml`.
+The headless client keeps `approvalPolicy: "never"` and full access. When an
+interactive Chat client is attached (`questionForms: true`), native Codex
+`request_user_input` and simple MCP string/enum elicitation prompts route to
+Chat question forms; headless turns with no attached conversation client (or
+expired/skipped forms and unsupported elicitation schemas/URL flows) return an
+empty answer map or cancel immediately. Unsupported server requests receive a
+JSON-RPC method-not-found error immediately. Idle Codex app-server sessions also
+support guarded conversation `fork` and `compact` (`sessionActions: true`), and
+the built-in Fibe Chat question and confirmation tools continue to accept
+replies from connected clients.
 
 Effort is passed through the app-server contract, including `max` and `ultra`.
 The installed unauthenticated app-server catalog and generated schema were
@@ -113,14 +118,13 @@ Text deltas, tool blocks, reasoning and usage are forwarded separately. A stream
 that ends before its terminal result fails even if it produced visible text.
 Interruption cancels the active query, and steering queues the next turn.
 
-An isolated probe with Agent SDK 0.3.286 and CLI 2.1.286 used a loopback
-Messages API fixture to stream an `AskUserQuestion` tool call. With
-`bypassPermissions` and `allowDangerouslySkipPermissions`, the SDK warned
-that `canUseTool` was shadowed, but the callback ran for this question.
-Returning the question-to-answer map in `updatedInput.answers` produced a
-tool result containing the selected answer in the next model request.
-This only verifies that specific tool on those pins. The runtime has no
-native question callback enabled.
+With Agent SDK 0.3.348 and CLI 2.1.348, native `AskUserQuestion` tool calls and
+simple MCP string/enum elicitation prompts route through `provider-questions.ts`
+(`claudeAnswers` and `elicit`) to Chat multi-question forms (`questionForms: true`)
+whenever an interactive conversation client is attached, returning the selected
+question-to-answer map in `updatedInput.answers`. Headless turns with no attached
+client fall back cleanly without blocking. Idle Claude sessions also support
+native conversation `fork` and `compact` (`sessionActions: true`).
 
 - [Anthropic model configuration](https://code.claude.com/docs/en/model-config)
 - [Agent SDK TypeScript reference](https://platform.claude.com/docs/en/agent-sdk/typescript)

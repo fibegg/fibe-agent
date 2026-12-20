@@ -15,34 +15,36 @@ and `npm ci`; the workspace builder uses `bun.lock`. CI checks cached Bun and
 node-gyp versions before reusing them. The Antigravity manifest includes the publisher's SHA512 for each
 architecture. Cursor uses its versioned download URL and a stable runtime path.
 
-Reviewed on 2026-09-30. `bun run provider:pins` compares the provider pins with
+Reviewed on 2026-12-19. `bun run provider:pins` compares the provider pins with
 the latest published versions; see [Pin drift and bumps](#pin-drift-and-bumps).
 
 | Tool | Version | Upstream source |
 | --- | --- | --- |
-| Claude Code | 2.1.286 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-code) |
-| Claude Agent SDK | 0.3.286 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) |
+| Claude Code | 2.1.348 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-code) |
+| Claude Agent SDK | 0.3.348 | [npm](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) |
 | Anthropic SDK | 0.131.0 | [npm](https://www.npmjs.com/package/@anthropic-ai/sdk) |
-| Codex | 0.159.3 | [npm](https://www.npmjs.com/package/@openai/codex) |
-| Gemini CLI | 0.62.0 | [npm](https://www.npmjs.com/package/@google/gemini-cli) |
+| Codex | 0.178.0 | [npm](https://www.npmjs.com/package/@openai/codex) |
+| Gemini CLI | 0.74.0 | [npm](https://www.npmjs.com/package/@google/gemini-cli) |
 | Pi | Runtime selection via `PI_VERSION` or `PATH` | [Pi setup](providers/runtime-contracts.md#pi) |
-| OpenCode | 1.18.34 | [npm](https://www.npmjs.com/package/opencode-ai) |
+| OpenCode | 1.19.6 | [npm](https://www.npmjs.com/package/opencode-ai) |
 | Cursor Agent | 2026.09.28-64d2043 | [installer](https://cursor.com/install) |
-| Antigravity | 1.2.14 | [installer](https://antigravity.google/cli/install.sh) |
+| Antigravity | 1.5.32 | [installer](https://antigravity.google/cli/install.sh) |
 | Fibe CLI | Latest stable at build/startup | [releases](https://github.com/fibegg/sdk/releases/latest) |
 | Bun | 1.4.2 | [release](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.2) |
-| Docker CLI | 29.8.1 | [release](https://github.com/moby/moby/releases/tag/docker-v29.8.1) |
+| Docker CLI | 29.10.1 | [release](https://github.com/moby/moby/releases/tag/docker-v29.10.1) |
 | GitHub CLI | 2.102.0 | [release](https://github.com/cli/cli/releases/tag/v2.102.0) |
 | GitHub MCP | 1.12.2 | [release](https://github.com/github/github-mcp-server/releases/tag/v1.12.2) |
 | Gitea MCP | 1.8.0 | [module](https://gitea.com/gitea/gitea-mcp) |
+| Context7 MCP | 4.9.12 | [npm](https://www.npmjs.com/package/@upstash/context7-mcp) |
+| Docker MCP (`opencode`, `pi`) | 0.3.0 | [PyPI](https://pypi.org/project/mcp-server-docker/) |
 | uv | 0.12.21 | [release](https://github.com/astral-sh/uv/releases/tag/0.12.21) |
 | Deno | 2.9.7 | [release](https://github.com/denoland/deno/releases/tag/v2.9.7) |
 | node-gyp | 13.0.2 | [npm](https://www.npmjs.com/package/node-gyp) |
 | mcp-remote | 0.14.3 | [npm](https://www.npmjs.com/package/mcp-remote) |
-| Playwright MCP | 0.0.83 | [npm](https://www.npmjs.com/package/@playwright/mcp) |
+| Playwright MCP | 0.0.87 | [npm](https://www.npmjs.com/package/@playwright/mcp) |
 
-Playwright MCP 0.0.83 depends on Playwright
-`1.64.0-alpha-1790635538000`; the Docker browser installer uses this exact version
+Playwright MCP 0.0.87 depends on Playwright
+`1.66.0-alpha-2026-12-10`; the Docker browser installer uses this exact version
 so its cached Chromium matches the helper. The application test runner uses the
 stable Playwright release independently. Chrome is installed on amd64; arm64 uses
 Debian Chromium at the same `CHROME_BIN` path. The Gitea MCP builder uses Go 1.27.1.
@@ -119,7 +121,7 @@ process.exit(result.status ?? 1);
 JS
 ```
 
-Repeat the CLI stage for all six providers on `linux/amd64` and `linux/arm64`.
+Repeat the CLI stage for all seven provider images (`gemini`, `antigravity`, `claude-code`, `openai-codex`, `cursor`, `opencode`, and `pi`) on `linux/amd64` and `linux/arm64`.
 Each installation executes the binary's version and help commands during the
 build. This checks packaging and startup; credentialed provider execution still
 requires the external provider probes.

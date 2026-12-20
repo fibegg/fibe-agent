@@ -19,7 +19,7 @@ Set `agentPassword` in `fibe.yml` or `FIBE_SETTINGS_JSON` to protect the API. `A
 
 With `agentPassword` set, `Bearer` routes require `Authorization: Bearer <password>` or `?token=<password>`, and WebSockets use the query token. `No` routes remain public. Without a password, guarded routes are open and login reports `No authentication required`.
 
-Source audit caveat: legacy `/api/conversations` routes currently lack `AgentAuthGuard` despite their bearer labels below. Their existing auth behavior is unchanged here; the new prompt-answer route explicitly uses the guard. See the mobile contract for this recorded mismatch.
+`AgentAuthGuard` protects `/api/conversations` routes alongside the other `Bearer` endpoints below whenever `agentPassword` is configured.
 
 Several values that look like env vars are Fibe settings first:
 
@@ -36,7 +36,7 @@ Several values that look like env vars are Fibe settings first:
 | `postInitScript` | `POST_INIT_SCRIPT` | Shell command run once after startup; state is exposed at `GET /api/init-status`. |
 | `websocketMaxConnections` | `WEBSOCKET_MAX_CONNECTIONS` | Maximum connected chat WebSockets before oldest-client eviction; default `5`. |
 
-Direct process inputs include `PORT`, `PLAYGROUNDS_DIR`, `LOG_LEVEL`, `AGENT_PROVIDER`, `AGENT_AUTH_MODE`, provider keys, `FIBE_API_KEY`, `FIBE_DOMAIN`, `FIBE_AGENT_ID`, `CONVERSATION_ID`, CORS and frame settings, and provider runtime values such as `SESSION_DIR`.
+Direct process inputs include `PORT`, `PLAYGROUNDS_DIR`, `LOG_LEVEL`, `AGENT_PROVIDER`, `AGENT_AUTH_MODE`, provider keys, `FIBE_API_KEY`, `FIBE_API_URL`, `FIBE_DOMAIN`, `FIBE_AGENT_ID`, `CONVERSATION_ID`, CORS and frame settings, and provider runtime values such as `SESSION_DIR`.
 
 ## Role models
 
@@ -129,6 +129,8 @@ All paths below include the `/api` global prefix. Requests are rate limited to 1
 | GET | `/api/conversations/:id/messages` | Bearer | Messages for one conversation. Optional paging: `?limit=N` (1-500) returns the newest N, `?before=<messageId>&limit=N` the N before that message; both oldest first with `X-Has-More: true\|false`. Unknown `before` is 404, invalid `limit` 400. Without parameters the full history is returned unchanged. |
 | GET | `/api/conversations/:id/activities` | Bearer | Activity log for one conversation. |
 | GET | `/api/conversations/:id/live` | Bearer | Live stream/queue state, pendingPrompts, streamId and revision for one conversation. |
+| GET | `/api/conversations/:id/requests/:requestId?storeGeneration=...` | Bearer | Read committed identified-request execution state and `replyMessageId`. |
+| POST | `/api/conversations/:id/prompts/:promptId/answer` | Bearer | Submit a structured or plain answer or confirmation to a pending prompt. |
 | GET | `/api/conversations/:id/provider-traffic` | Bearer | Raw provider traffic for one conversation. |
 | POST | `/api/conversations/:id/agent/send-message` | Bearer | Send to a specific conversation; retains `201` success (unscoped send uses `202`). Unknown id returns `404`. |
 | POST | `/api/conversations/:id/agent/interrupt` | Bearer | Interrupt a specific conversation. |
@@ -289,7 +291,7 @@ Named conversations are indexed in `dataDir/conversations/index.json` and stored
 
 Uploads are conversation-scoped. `POST /api/uploads` and `GET /api/uploads/:filename` accept `conversationId`; omitted values target the default conversation.
 
-`PLAYGROUNDS_DIR` is the shared root for the file explorer, shells and CLI/MCP tools. Blank means `<dataDir>/<storage-id>/playground`, using the same sanitized storage id as other data (or `default`); an explicit or linked override wins, and relative values are resolved to an absolute path at startup before it is exported to provider and MCP child processes. The data directory must be writable by the runtime user; linking replaces the directory atomically, so its parent must be writable too. Fibe stdio MCP entries receive the path and Host variables explicitly, because MCP clients may filter inherited environment; other MCP servers are left intact.
+`PLAYGROUNDS_DIR` is the shared root for the file explorer, shells and CLI/MCP tools. Blank means `<dataDir>/<storage-id>/playground`, using the same sanitized storage id as other data (or `default`); an explicit or linked override wins, and relative values are resolved to an absolute path at startup before it is exported to provider and MCP child processes. The data directory must be writable by the runtime user; linking replaces the directory atomically, so its parent must be writable too. Fibe MCP entries (`FibeMcpDaemonService` persistent loopback Streamable HTTP daemon with stdio fallback) receive the path and Host variables explicitly, because MCP clients may filter inherited environment; other MCP servers are left intact.
 
 ## Local MCP tools
 
