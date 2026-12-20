@@ -163,6 +163,30 @@ describe('ChatHeader', () => {
     expect(reconnect.parentElement?.contains(moreActions)).toBe(true);
   });
 
+  it('reports when the Simplicate more actions menu opens and closes', () => {
+    const onMoreActionsOpenChange = vi.fn();
+    render(
+      <ChatHeader
+        {...DEFAULT_PROPS}
+        simplicateMode
+        onMoreActionsOpenChange={onMoreActionsOpenChange}
+      />,
+    );
+    const moreActions = screen.getByRole('button', { name: /more actions/i });
+    fireEvent.click(moreActions);
+    expect(onMoreActionsOpenChange).toHaveBeenLastCalledWith(true);
+    fireEvent.click(moreActions);
+    expect(onMoreActionsOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps the status on one truncating line next to the session timer', () => {
+    render(<ChatHeader {...DEFAULT_PROPS} sessionTimeMs={65000} />);
+    const status = screen.getByText('Ready');
+    expect(status.className).toContain('truncate');
+    expect(status.getAttribute('title')).toBe('Ready');
+    expect(screen.getByTitle('Session time').className).toContain('shrink-0');
+  });
+
   it('calls onReconnect when Reconnect button clicked', () => {
     const onReconnect = vi.fn();
     render(

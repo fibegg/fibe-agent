@@ -37,6 +37,8 @@ export const CLEAR_BUTTON_POSITION =
 export const SEARCH_ROW_WRAPPER = 'relative h-8 mt-2';
 export const HEADER_FIRST_ROW =
   'h-[3.25rem] mb-2 overflow-hidden flex-shrink-0';
+/** Same row without clipping, for headers whose popovers open below the row. */
+export const HEADER_FIRST_ROW_UNCLIPPED = 'h-[3.25rem] mb-2 flex-shrink-0';
 export const HEADER_BORDER = 'border-border';
 export const HEADER_PADDING = 'px-4 py-3';
 

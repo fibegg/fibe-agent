@@ -21,7 +21,7 @@ import {
   formatSessionDurationMs,
 } from '../agent-thinking-utils';
 import {
-  HEADER_FIRST_ROW,
+  HEADER_FIRST_ROW_UNCLIPPED,
   INPUT_SEARCH,
   SEARCH_ICON_POSITION,
   CLEAR_BUTTON_POSITION,
@@ -189,7 +189,7 @@ export function ChatHeader({
   const modelLabel = currentModel?.trim() ?? '';
   const statusContent =
     state === CHAT_STATES.AWAITING_RESPONSE && agentMode ? (
-      <TypewriterText text={agentMode} speed={40} />
+      <TypewriterText text={agentMode} />
     ) : state === CHAT_STATES.AGENT_OFFLINE && errorMessage ? (
       truncateError(errorMessage)
     ) : isKnownChatState(state) ? (
@@ -197,6 +197,14 @@ export function ChatHeader({
     ) : (
       state
     );
+  const statusTitle =
+    state === CHAT_STATES.AWAITING_RESPONSE && agentMode
+      ? agentMode
+      : state === CHAT_STATES.AGENT_OFFLINE && errorMessage
+        ? errorMessage
+        : isKnownChatState(state)
+          ? getChatStateLabel(state, t)
+          : state;
   const statusTextClass =
     state === CHAT_STATES.AWAITING_RESPONSE ? 'text-warning' : statusClass;
   const statsLabel = useMemo(() => {
@@ -435,7 +443,9 @@ export function ChatHeader({
       )}
 
       {/* Top row */}
-      <div className={`flex items-center justify-between ${HEADER_FIRST_ROW}`}>
+      <div
+        className={`flex items-center justify-between gap-2 ${HEADER_FIRST_ROW_UNCLIPPED}`}
+      >
         {/* Left: menu + title */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <div className="flex items-center gap-1.5 shrink-0 lg:hidden">
@@ -464,27 +474,30 @@ export function ChatHeader({
               onEffortSelect={onEffortSelect}
             >
               <span
-                className="truncate text-sm font-semibold text-foreground"
+                className="max-w-full shrink-0 truncate text-sm font-semibold text-foreground"
                 title={displayName}
               >
                 {displayName}
               </span>
               {modelLabel && (
                 <span
-                  className="max-w-28 truncate text-[11px] font-medium leading-none text-muted-foreground/70 sm:max-w-40"
+                  className="min-w-0 max-w-28 truncate text-[11px] font-medium leading-none text-muted-foreground/70 sm:max-w-40"
                   title={t('header.modelTitle', { model: modelLabel })}
                 >
                   {modelLabel}
                 </span>
               )}
             </ProviderModelMenu>
-            <div className="min-h-[14px] mt-0.5 flex items-center gap-2">
-              <p className={`text-[10px] sm:text-xs ${statusTextClass}`}>
+            <div className="min-h-[14px] mt-0.5 flex min-w-0 items-center gap-2">
+              <p
+                className={`min-w-0 truncate text-[10px] sm:text-xs ${statusTextClass}`}
+                title={statusTitle}
+              >
                 {statusContent}
               </p>
               {sessionTimeMs > 0 && (
                 <span
-                  className="text-[10px] sm:text-xs font-medium tabular-nums text-muted-foreground"
+                  className="shrink-0 text-[10px] sm:text-xs font-medium tabular-nums text-muted-foreground"
                   title={t('header.sessionTime')}
                 >
                   {formatSessionDurationMs(sessionTimeMs)}
@@ -495,51 +508,51 @@ export function ChatHeader({
         </div>
 
         {/* Right: actions */}
-        <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {usagePill}
           {isMobile && (
-            <p
-              className="text-xs sm:text-sm font-medium tabular-nums leading-none flex items-center gap-0.5 flex-wrap shrink-0 mr-2"
+            <div
+              role="group"
+              className="flex shrink-0 flex-col items-end gap-0.5 font-medium tabular-nums leading-none mr-1"
               aria-label={statsAriaLabel}
             >
-              <span
-                key={`m-total-${mobileSessionStats.totalActions}`}
-                className="text-foreground mobile-stat-tick"
-                title={t('header.totalActions')}
-              >
-                {mobileSessionStats.totalActions}
-              </span>
-              <span className="text-muted-foreground/70">/</span>
-              <span
-                key={`m-done-${mobileSessionStats.completed}`}
-                className="text-emerald-400 mobile-stat-tick"
-                title={t('header.completed')}
-              >
-                {mobileSessionStats.completed}
-              </span>
-              <span className="text-muted-foreground/70">/</span>
-              <span
-                key={`m-proc-${mobileSessionStats.processing}`}
-                className="text-cyan-400 mobile-stat-tick"
-                title={t('header.processing')}
-              >
-                {mobileSessionStats.processing}
-              </span>
+              <p className="flex items-center gap-0.5 text-xs sm:text-sm">
+                <span
+                  key={`m-total-${mobileSessionStats.totalActions}`}
+                  className="text-foreground mobile-stat-tick"
+                  title={t('header.totalActions')}
+                >
+                  {mobileSessionStats.totalActions}
+                </span>
+                <span className="text-muted-foreground/70">/</span>
+                <span
+                  key={`m-done-${mobileSessionStats.completed}`}
+                  className="text-emerald-400 mobile-stat-tick"
+                  title={t('header.completed')}
+                >
+                  {mobileSessionStats.completed}
+                </span>
+                <span className="text-muted-foreground/70">/</span>
+                <span
+                  key={`m-proc-${mobileSessionStats.processing}`}
+                  className="text-cyan-400 mobile-stat-tick"
+                  title={t('header.processing')}
+                >
+                  {mobileSessionStats.processing}
+                </span>
+              </p>
               {sessionTokenUsage && (
-                <>
-                  <span className="text-muted-foreground/70">·</span>
-                  <span
-                    className="text-primary/90"
-                    title={t('header.tokenUsage')}
-                  >
-                    {formatCompactInteger(sessionTokenUsage.inputTokens)}{' '}
-                    {t('header.inputShort')} /{' '}
-                    {formatCompactInteger(sessionTokenUsage.outputTokens)}{' '}
-                    {t('header.outputShort')}
-                  </span>
-                </>
+                <p
+                  className="whitespace-nowrap text-[10px] text-primary/90 max-[359px]:hidden"
+                  title={t('header.tokenUsage')}
+                >
+                  {formatCompactInteger(sessionTokenUsage.inputTokens)}{' '}
+                  {t('header.inputShort')} /{' '}
+                  {formatCompactInteger(sessionTokenUsage.outputTokens)}{' '}
+                  {t('header.outputShort')}
+                </p>
               )}
-            </p>
+            </div>
           )}
           {isMobile && (
             <button
