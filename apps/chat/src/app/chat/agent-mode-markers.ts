@@ -68,10 +68,61 @@ function strip(line: string, pattern: RegExp, modes: AgentWorkMode[]): string {
   });
 }
 
+function stripOutsideInlineCode(
+  line: string,
+  stripSegment: (segment: string, isLineStart: boolean) => string,
+): string {
+  if (!line.includes('`')) return stripSegment(line, true);
+  let result = '';
+  let plainStart = 0;
+  let i = 0;
+  let atLineStart = true;
+
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      i += 1;
+      continue;
+    }
+    let tickEnd = i;
+    while (tickEnd < line.length && line[tickEnd] === '`') tickEnd += 1;
+    const ticks = line.slice(i, tickEnd);
+    let close = tickEnd;
+    let foundClose = -1;
+    while (close < line.length) {
+      const next = line.indexOf(ticks, close);
+      if (next === -1) break;
+      const before = next > 0 ? line[next - 1] : '';
+      const after = next + ticks.length < line.length ? line[next + ticks.length] : '';
+      if (before !== '`' && after !== '`') {
+        foundClose = next + ticks.length;
+        break;
+      }
+      close = next + 1;
+    }
+    if (foundClose === -1) {
+      i = tickEnd;
+      continue;
+    }
+    if (i > plainStart) {
+      result += stripSegment(line.slice(plainStart, i), atLineStart);
+      atLineStart = false;
+    }
+    result += line.slice(i, foundClose);
+    atLineStart = false;
+    plainStart = foundClose;
+    i = foundClose;
+  }
+
+  if (plainStart < line.length) {
+    result += stripSegment(line.slice(plainStart), atLineStart);
+  }
+  return result;
+}
+
 /**
  * Splits an assistant reply into the modes it announced and the text to show without the markers.
- * `[MODE:X]` and `[MODE]X[/MODE]` are removed anywhere outside code blocks; a bare `[X]` only at the start
- * of a line, so checklists (`[x]`), links (`[text](url)`) and unknown bracketed words stay as written.
+ * `[MODE:X]` and `[MODE]X[/MODE]` are removed anywhere outside fenced and inline code spans; a bare `[X]` only at the start
+ * of a line, so checklists (`[x]`), links (`[text](url)`), inline code and unknown bracketed words stay as written.
  */
 export function parseAgentModeText(raw: string, streaming = false): AgentModeText {
   if (!raw.includes('[')) return { modes: [], text: raw };
@@ -90,9 +141,12 @@ export function parseAgentModeText(raw: string, streaming = false): AgentModeTex
       return;
     }
     if (streaming && index === source.length - 1 && PARTIAL.test(original)) return;
-    let line = strip(original, FRAMED, found);
-    line = strip(line, BARE, found);
-    line = strip(line, PREFIXED, found);
+    const line = stripOutsideInlineCode(original, (segment, isLineStart) => {
+      let next = strip(segment, FRAMED, found);
+      if (isLineStart) next = strip(next, BARE, found);
+      next = strip(next, PREFIXED, found);
+      return next;
+    });
     if (line !== original && line.trim() === '') return;
     lines.push(line);
   });

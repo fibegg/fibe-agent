@@ -38,6 +38,13 @@ describe('parseAgentModeText', () => {
     expect(parseAgentModeText('[MODE]Plan[/MODE] next').text).toBe('[MODE]Plan[/MODE] next');
     const code = '```\n[MODE]Brownfield[/MODE]\n[MODE:DIALOG]\n```';
     expect(parseAgentModeText(code)).toEqual({ modes: [], text: code });
+    const inlineCode =
+      'Announce the mode: `[MODE:DIALOG]` for inspection, `[MODE:SIDEEFFECTS]` for mutations, and ``[MODE]Brownfield[/MODE]`` for edits.';
+    expect(parseAgentModeText(inlineCode)).toEqual({ modes: [], text: inlineCode });
+    expect(parseAgentModeText('[MODE:DIALOG] Use `[MODE:GREENFIELD]` for a new app.')).toEqual({
+      modes: ['dialog'],
+      text: ' Use `[MODE:GREENFIELD]` for a new app.',
+    });
     const list = '[x] done\n[docs](https://example.com)';
     expect(parseAgentModeText(list)).toEqual({ modes: [], text: list });
   });
