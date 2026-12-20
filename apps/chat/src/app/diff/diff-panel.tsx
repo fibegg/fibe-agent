@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   CheckSquare,
   FileMinus,
@@ -157,6 +164,66 @@ async function responseErrorMessage(res: Response): Promise<string> {
 }
 
 const POLL_MS = 5000;
+const COMMENT_FIELD_MAX_HEIGHT_PX = 240;
+
+/** Grows a diff comment field with its text so no line hides behind a scrollbar. */
+function autoGrowCommentField(field: HTMLTextAreaElement | null) {
+  if (!field) return;
+  field.style.height = 'auto';
+  const borders = Math.max(0, field.offsetHeight - field.clientHeight);
+  const needed = field.scrollHeight + borders;
+  const height = Math.min(needed, COMMENT_FIELD_MAX_HEIGHT_PX);
+  if (height > 0) field.style.height = `${height}px`;
+  if (needed <= COMMENT_FIELD_MAX_HEIGHT_PX) field.scrollTop = 0;
+}
+
+function DiffCommentEditor({
+  comment,
+  ariaLabel,
+  placeholder,
+  removeLabel,
+  onChange,
+  onRemove,
+}: {
+  comment: DiffComment;
+  ariaLabel: string;
+  placeholder: string;
+  removeLabel: string;
+  onChange: (text: string) => void;
+  onRemove: () => void;
+}) {
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    autoGrowCommentField(fieldRef.current);
+  }, [comment.text]);
+
+  return (
+    <div className="sticky left-0 flex gap-1 whitespace-normal py-1 font-sans">
+      <textarea
+        ref={fieldRef}
+        autoFocus={!comment.text}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        className="max-h-60 min-w-0 flex-1 resize-y overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+        value={comment.text}
+        rows={2}
+        onChange={(event) => {
+          autoGrowCommentField(event.currentTarget);
+          onChange(event.target.value);
+        }}
+      />
+      <button
+        type="button"
+        className="self-start rounded p-2 hover:bg-muted"
+        aria-label={removeLabel}
+        onClick={onRemove}
+      >
+        <X className="size-4" aria-hidden />
+      </button>
+    </div>
+  );
+}
 
 export function DiffPanel({
   conversationId,
@@ -399,45 +466,33 @@ export function DiffPanel({
   const location = (c: DiffComment) =>
     `${c.repository} · ${c.path}:${c.number}${c.side === 'old' ? ' (' + t('diff.removedLine') + ')' : ''}`;
   const editor = (comment: DiffComment) => (
-    <div key={comment.key} className="sticky left-0 flex gap-1 py-1 font-sans">
-      <textarea
-        autoFocus={!comment.text}
-        aria-label={t('diff.commentAt', { location: location(comment) })}
-        placeholder={t('diff.writeComment')}
-        className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
-        value={comment.text}
-        rows={2}
-        onChange={(event) =>
-          onComments?.(
-            comments.map((c) =>
-              c.key === comment.key ? { ...c, text: event.target.value } : c,
-            ),
-          )
-        }
-      />
-      <button
-        type="button"
-        className="self-start rounded p-2 hover:bg-muted"
-        aria-label={t('diff.removeComment')}
-        onClick={() =>
-          onComments?.(comments.filter((c) => c.key !== comment.key))
-        }
-      >
-        <X className="size-4" aria-hidden />
-      </button>
-    </div>
+    <DiffCommentEditor
+      key={comment.key}
+      comment={comment}
+      ariaLabel={t('diff.commentAt', { location: location(comment) })}
+      placeholder={t('diff.writeComment')}
+      removeLabel={t('diff.removeComment')}
+      onChange={(text) =>
+        onComments?.(
+          comments.map((c) => (c.key === comment.key ? { ...c, text } : c)),
+        )
+      }
+      onRemove={() =>
+        onComments?.(comments.filter((c) => c.key !== comment.key))
+      }
+    />
   );
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#0d0d14] text-[13px] font-mono">
       {/* ── Sub-header ─────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d14]/90 border-b border-primary/10 shrink-0">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1.5 bg-[#0d0d14]/90 border-b border-primary/10 shrink-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <GitCompareArrows
             className="size-3.5 text-primary shrink-0"
             aria-hidden
           />
-          <span className="text-[10px] font-medium text-primary/70 tracking-wide">
+          <span className="whitespace-nowrap text-[10px] font-medium text-primary/70 tracking-wide">
             {result?.branch
               ? `git · ${result.branch}`
               : repos.length > 1 && !repoSelector
@@ -445,7 +500,7 @@ export function DiffPanel({
                 : 'git diff HEAD'}
           </span>
           {result && (
-            <span className="text-[10px] text-muted-foreground/40">
+            <span className="whitespace-nowrap text-[10px] text-muted-foreground/40">
               · {t('diff.filesChanged', { count: result.files.length })}
               {result.counts
                 ? ` · ${result.counts.staged}/${result.counts.unstaged}/${result.counts.untracked}`
@@ -453,7 +508,7 @@ export function DiffPanel({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           {repos.length > 1 && (
             <select
               value={repoSelector}

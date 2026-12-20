@@ -124,4 +124,82 @@ describe('DiffPanel', () => {
       ),
     ).toBe(false);
   });
+
+  it('wraps the git subheader cleanly without splitting branch or file-count labels', async () => {
+    const diff = '--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new';
+    mockApiRequest
+      .mockResolvedValueOnce(Response.json({ repos: [{ service: 'api' }] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          files: [
+            { path: 'src/invoices.ts', index: ' ', worktree: 'M' },
+            { path: 'src/retry-policy.ts', index: '?', worktree: '?' },
+          ],
+          isGitRepo: true,
+          hasDiff: true,
+          branch: 'main',
+          counts: { staged: 0, unstaged: 2, untracked: 1 },
+          diff,
+        }),
+      );
+
+    render(<DiffPanel />);
+
+    const branchLabel = await screen.findByText('git · main');
+    const countsLabel = screen.getByText(/2 file\(s\) changed · 0\/2\/1/);
+    const leftGroup = branchLabel.parentElement;
+    const subheader = leftGroup?.parentElement;
+
+    expect(branchLabel.className).toContain('whitespace-nowrap');
+    expect(countsLabel.className).toContain('whitespace-nowrap');
+    expect(leftGroup?.className).toContain('flex-wrap');
+    expect(subheader?.className).toContain('flex-wrap');
+  });
+
+  it('auto-grows inline diff comment textareas to fit multi-line text up to the max height', async () => {
+    function Panel() {
+      const [comments, setComments] = useState<DiffComment[]>([]);
+      return <DiffPanel comments={comments} onComments={setComments} />;
+    }
+    const diff = '--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new';
+    mockApiRequest
+      .mockResolvedValueOnce(Response.json({ repos: [{ service: 'api' }] }))
+      .mockResolvedValueOnce(
+        Response.json({ files: [], isGitRepo: true, hasDiff: true, diff }),
+      );
+
+    render(<Panel />);
+
+    const name = 'Comment on api · file.ts:1';
+    fireEvent.click(await screen.findByRole('button', { name }));
+    const field = screen.getByRole('textbox', { name }) as HTMLTextAreaElement;
+
+    Object.defineProperty(field, 'offsetHeight', {
+      configurable: true,
+      value: 54,
+    });
+    Object.defineProperty(field, 'clientHeight', {
+      configurable: true,
+      value: 52,
+    });
+    let currentScrollHeight = 84;
+    Object.defineProperty(field, 'scrollHeight', {
+      configurable: true,
+      get: () => currentScrollHeight,
+    });
+    field.scrollTop = 20;
+
+    fireEvent.change(field, {
+      target: {
+        value:
+          'Set PRAGMA busy_timeout = 250 before acquiring webhook_locks so burst retries wait cleanly.',
+      },
+    });
+    expect(field.style.height).toBe('86px');
+    expect(field.scrollTop).toBe(0);
+
+    currentScrollHeight = 360;
+    fireEvent.change(field, { target: { value: 'Very long comment\n'.repeat(20) } });
+    expect(field.style.height).toBe('240px');
+  });
 });
