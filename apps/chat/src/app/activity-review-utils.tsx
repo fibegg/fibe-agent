@@ -71,7 +71,7 @@ export function escapeRegex(s: string): string {
 }
 
 const HIGHLIGHT_MARK_CLASS =
-  'bg-amber-400/40 text-amber-950 dark:bg-amber-400/50 dark:text-primary rounded px-0.5';
+  'bg-amber-400/40 text-amber-950 dark:bg-amber-300 dark:text-zinc-950 rounded px-0.5';
 const SUSPICIOUS_SEGMENT_CLASS =
   'bg-primary/25 text-primary border-b border-amber-500/50 rounded-sm px-0.5';
 const AGREEMENT_SEGMENT_CLASS =
