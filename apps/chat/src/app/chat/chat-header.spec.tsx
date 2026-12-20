@@ -59,6 +59,25 @@ describe('ChatHeader', () => {
   });
 
   it.each([
+    [1, 0, '1 token'],
+    [1, 1, '2 tokens'],
+  ] as const)(
+    'labels a session-only usage pill with %i input and %i output tokens as %s',
+    (inputTokens, outputTokens, label) => {
+      const providerUsage: ProviderUsageSnapshot = {
+        schema_version: 1, kind: 'subscription', provider: 'claude-code', subprovider: null,
+        auth_mode: 'oauth', plan_label: null, status: 'healthy', primary_window_id: null,
+        windows: [], overage_status: null, using_overage: false, balance: null,
+        session_usage: { input_tokens: inputTokens, output_tokens: outputTokens,
+          cached_input_tokens: 0, total_cost_usd: null },
+        quota_error: null, source: 'passive_turn', observed_at: '2026-12-09T15:10:12.000Z', refreshable: true,
+      };
+      render(<ChatHeader {...DEFAULT_PROPS} providerUsage={providerUsage} />);
+      expect(screen.getByLabelText(`Provider usage · ${label}`)).toBeTruthy();
+    },
+  );
+
+  it.each([
     ['deepseek', 'CNY', 4.2, false, 'CN¥4.20', 'Limit reached'],
     ['openrouter', 'USD', 0, false, '$0.00', 'Limit reached'],
     ['openrouter', 'USD', null, true, 'Unlimited', 'Available'],

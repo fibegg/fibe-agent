@@ -96,7 +96,9 @@ function StatusBar({
       <div className="flex items-center gap-3">
         <span className="font-medium">{language}</span>
         <span>─</span>
-        <span>{t('fileEditor.lines', { count: lines })}</span>
+        <span>{t(lines === 1 ? 'fileEditor.linesOne' : 'fileEditor.lines', {
+            count: lines,
+          })}</span>
       </div>
       <div className="flex items-center gap-2">
         {isSaving && (

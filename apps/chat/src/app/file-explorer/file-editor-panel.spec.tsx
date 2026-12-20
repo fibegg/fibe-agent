@@ -254,6 +254,15 @@ describe('FileEditorPanel', () => {
     await waitFor(() => expect(screen.getByText(/3 lines/)).toBeTruthy());
   });
 
+  it('uses the singular for a one-line file', async () => {
+    (apiRequest as Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: 'only' }),
+    });
+    render(<FileEditorPanel entry={ENTRY} onClose={mockClose} />);
+    await waitFor(() => expect(screen.getByText('1 line')).toBeTruthy());
+  });
+
   it('calls onDirtyChange when dirty state changes', async () => {
     const onDirtyChange = vi.fn();
     (apiRequest as Mock).mockResolvedValue({

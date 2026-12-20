@@ -110,7 +110,12 @@ export function RawProviderActivityDrawerContent({ open }: { open: boolean }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <div className="flex items-center justify-between border-b border-border/40 px-4 py-3">
-        <span className="text-sm text-muted-foreground">{t('settings.raw.pairs', { count: records.length })}</span>
+        <span className="text-sm text-muted-foreground">
+          {t(
+            records.length === 1 ? 'settings.raw.pairsOne' : 'settings.raw.pairs',
+            { count: records.length },
+          )}
+        </span>
         <button
           type="button"
           onClick={() => void load()}

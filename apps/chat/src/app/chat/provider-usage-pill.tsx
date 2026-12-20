@@ -28,6 +28,9 @@ export function ProviderUsagePill({
   );
   const balance = snapshot?.balance;
   const session = snapshot?.session_usage;
+  const sessionTokens = session
+    ? session.input_tokens + session.output_tokens
+    : 0;
   const currency = (value: number, code: 'USD' | 'CNY') =>
     new Intl.NumberFormat(locale, { style: 'currency', currency: code }).format(
       value,
@@ -46,11 +49,10 @@ export function ProviderUsagePill({
         ? `${primary.label} ${percent.format(primary.remaining_percent / 100)}`
         : (balanceLabel ??
           (session
-            ? t('usage.tokenCount', {
-                count: compact.format(
-                  session.input_tokens + session.output_tokens,
-                ),
-              })
+            ? t(
+                sessionTokens === 1 ? 'usage.tokenCountOne' : 'usage.tokenCount',
+                { count: compact.format(sessionTokens) },
+              )
             : t('usage.title')));
   const tone =
     status === 'exhausted' || status === 'auth_required'

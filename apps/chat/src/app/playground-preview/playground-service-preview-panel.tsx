@@ -73,7 +73,7 @@ export function PlaygroundServicePreviewPanel({
               title={t('preview.diagnostics')}
             >
               {criticalIssueCount > 0 ? <ShieldAlert className="size-3" /> : warningIssueCount > 0 ? <AlertTriangle className="size-3" /> : <CheckCircle2 className="size-3" />}
-              {diagnosticsLoading ? t('preview.checking') : criticalIssueCount > 0 ? t('preview.errorsCount', { count: criticalIssueCount }) : warningIssueCount > 0 ? t('preview.warningsCount', { count: warningIssueCount }) : t('preview.noIssues')}
+              {diagnosticsLoading ? t('preview.checking') : criticalIssueCount > 0 ? t(criticalIssueCount === 1 ? 'preview.errorsCountOne' : 'preview.errorsCount', { count: criticalIssueCount }) : warningIssueCount > 0 ? t(warningIssueCount === 1 ? 'preview.warningsCountOne' : 'preview.warningsCount', { count: warningIssueCount }) : t('preview.noIssues')}
             </span>
           )}
           {services.length > 1 && (

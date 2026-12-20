@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { PlaygroundServicePreviewPanel } from './playground-service-preview-panel';
+import { fetchPreviewDiagnostics } from './preview-diagnostics';
 
 vi.mock('./preview-diagnostics', () => ({
   fetchPreviewDiagnostics: vi.fn().mockResolvedValue({
@@ -49,5 +50,30 @@ describe('PlaygroundServicePreviewPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reload preview' }));
 
     expect(onRefresh).toHaveBeenCalled();
+  });
+
+  it.each([
+    [[{ severity: 'warning' }], '1 warning'],
+    [[{ severity: 'warning' }, { severity: 'warning' }], '2 warnings'],
+    [[{ severity: 'error' }], '1 error'],
+    [[{ severity: 'error' }, { severity: 'error' }], '2 errors'],
+  ] as const)('labels %j diagnostics as %s', async (issues, label) => {
+    vi.mocked(fetchPreviewDiagnostics).mockResolvedValueOnce({
+      url: 'https://app.example.test',
+      finalUrl: 'https://app.example.test',
+      ok: true,
+      reachable: true,
+      displayable: true,
+      redirects: [],
+      issues: issues.map((issue, index) => ({
+        code: `issue-${index}`,
+        severity: issue.severity,
+        title: 'Issue',
+        detail: 'Detail',
+      })),
+    });
+    render(<PlaygroundServicePreviewPanel services={services} initialServiceId="app" onClose={vi.fn()} />);
+
+    expect(await screen.findByText(label)).toBeTruthy();
   });
 });
