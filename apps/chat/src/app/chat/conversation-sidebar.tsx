@@ -136,7 +136,7 @@ const ConversationItem = memo(function ConversationItem({
                 if (e.key === 'Enter') commitEdit();
                 if (e.key === 'Escape') cancelEdit();
               }}
-              className="w-full rounded bg-background/80 px-1.5 py-0.5 text-xs text-foreground outline-none ring-1 ring-primary/40"
+              className="w-full rounded bg-background px-1.5 py-0.5 text-xs text-foreground outline-none ring-1 ring-primary/40"
               autoFocus
             />
             <button

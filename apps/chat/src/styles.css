@@ -10,6 +10,7 @@
 @layer base {
   :root,
   :root[data-theme='light'] {
+    color-scheme: light;
     --font-size: 16px;
     --text-base: 1rem;
     --text-lg: 1.125rem;
@@ -101,6 +102,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: #09090b;
     --pwa-safe-area-bg: #09090b;
     --foreground: #fafafa;

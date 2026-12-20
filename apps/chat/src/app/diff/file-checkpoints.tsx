@@ -159,7 +159,7 @@ export function FileCheckpoints({ conversationId, repo, onRestore }: Props) {
                 <label key={path} className="flex items-start gap-2 py-0.5">
                   <input
                     type="checkbox"
-                    className="accent-primary"
+                    className="mt-0.5 shrink-0 accent-primary dark:[color-scheme:dark]"
                     checked={selected.includes(path)}
                     disabled={
                       action === 'blocked' ||
