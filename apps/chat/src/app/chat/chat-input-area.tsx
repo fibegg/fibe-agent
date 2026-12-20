@@ -133,7 +133,16 @@ export function ChatInputArea({
         paddingBottom: 'max(0.75rem, var(--sab))',
       }}
     >
-      <div className="flex flex-col gap-2">
+      <div className="relative flex flex-col gap-2">
+        {/* Outside the clipping composer card so the whole list stays visible. */}
+        <FileMentionDropdown
+          open={mentionOpen}
+          query={atMentionQuery}
+          entries={playgroundEntries}
+          anchorRef={chatInputRef}
+          onSelect={onMentionSelect}
+          onClose={onMentionClose}
+        />
         {(pendingImages.length > 0 ||
           pendingVoice ||
           pendingAttachments.length > 0) && (
@@ -299,14 +308,6 @@ export function ChatInputArea({
                   </span>
                 </div>
               )}
-              <FileMentionDropdown
-                open={mentionOpen}
-                query={atMentionQuery}
-                entries={playgroundEntries}
-                anchorRef={chatInputRef}
-                onSelect={onMentionSelect}
-                onClose={onMentionClose}
-              />
             </div>
             {voiceRecorder.isSupported && !isWorking && (
               <button
