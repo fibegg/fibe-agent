@@ -96,4 +96,23 @@ describe('ActivityTypeFilters', () => {
     fireEvent.click(buttons[1]);
     expect(onTypeFilterChange).toHaveBeenCalledWith([second]);
   });
+
+  it('wraps filter chips within a full-width rounded container so none overflow horizontally', () => {
+    render(
+      <ActivityTypeFilters
+        typeFilter={['reasoning']}
+        onTypeFilterChange={vi.fn()}
+      />,
+    );
+    const group = screen.getByRole('group', { name: 'Activity filter' });
+    expect(group.className).toContain('flex-wrap');
+    expect(group.className).toContain('w-full');
+    expect(group.className).toContain('min-w-0');
+    expect(group.parentElement?.className ?? '').not.toContain(
+      'overflow-x-auto',
+    );
+    for (const button of screen.getAllByRole('button')) {
+      expect(button.className).toContain('rounded-md');
+    }
+  });
 });

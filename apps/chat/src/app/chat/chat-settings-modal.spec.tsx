@@ -306,6 +306,23 @@ describe('ChatSettingsModal', () => {
     expect(scrollTrack?.className).not.toContain('truncate');
   });
 
+  it('gives mobile viewports extra modal height so Fibe Sync stays visible below wrapped filters', () => {
+    render(
+      <ChatSettingsModal
+        open={true}
+        onClose={vi.fn()}
+        state={CHAT_STATES.AUTHENTICATED}
+        onStartAuth={vi.fn()}
+        onReauthenticate={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Settings' });
+    expect(dialog.className).toContain('h-[88vh]');
+    expect(dialog.className).toContain('sm:h-[80vh]');
+  });
+
   it('runs reset only after confirmation click', () => {
     const onResetConversation = vi.fn();
     render(
