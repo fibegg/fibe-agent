@@ -1,3 +1,10 @@
+> [!WARNING]
+> **Obsolete & Superseded:** This Node.js/NestJS implementation (`fibegg/fibe-agent`) is **obsolete and superseded** by **[`fibegg/fibe-agent-go`](https://github.com/fibegg/fibe-agent-go)**.
+>
+> All official FIBE Community and Enterprise installations (Beta and Production) now use `ghcr.io/fibegg/fibe-agent-go:<provider>-latest`.
+>
+> Please use **[https://github.com/fibegg/fibe-agent-go](https://github.com/fibegg/fibe-agent-go)** for current source code, issues, pull requests, and container images.
+
 <p align="center">
   <img src="apps/chat/public/icon.svg" alt="Fibe" width="180" />
 </p>
